@@ -1,5 +1,13 @@
 from django.db import models
 
+# Shared by Bill and PolicyLimit, so the stored values always match
+CATEGORY_CHOICES = [
+    ("travel", "Travel"),
+    ("hotel", "Hotel"),
+    ("food", "Food"),
+    ("local_transport", "Local transport"),
+]
+
 
 class Employee(models.Model):
     employee_code = models.CharField(max_length=20, unique=True)  # no repeats
@@ -38,13 +46,6 @@ class Claim(models.Model):
 
 
 class Bill(models.Model):
-    CATEGORY_CHOICES = [
-        ("travel", "Travel"),
-        ("hotel", "Hotel"),
-        ("food", "Food"),
-        ("local_transport", "Local transport"),
-    ]
-
     claim = models.ForeignKey(Claim, on_delete=models.PROTECT)
     file = models.FileField(upload_to="bills/")  # uploaded image or PDF
     # null + blank so a bill can be saved even if OCR can't read these
@@ -56,3 +57,43 @@ class Bill(models.Model):
 
     def __str__(self):
         return f"Bill {self.id} - {self.category} - {self.amount}"
+
+
+class PolicyLimit(models.Model):
+    # HR edits this table; the policy check reads it
+    grade = models.CharField(max_length=10)  # matches Employee.grade
+    city = models.CharField(max_length=100)  # matches Trip.city
+    category = models.CharField(max_length=20, choices=CATEGORY_CHOICES)
+    limit_amount = models.DecimalField(max_digits=10, decimal_places=2)
+
+    class Meta:
+        # One limit per grade + city + category, no duplicates
+        constraints = [
+            models.UniqueConstraint(
+                fields=["grade", "city", "category"],
+                name="unique_policy_limit",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.grade} | {self.city} | {self.category}: {self.limit_amount}"
+
+
+class Flag(models.Model):
+    FLAG_TYPES = [
+        ("over_limit", "Over limit"),
+        ("duplicate", "Duplicate bill"),
+        ("out_of_dates", "Outside trip dates"),
+        ("missing", "Missing bill"),
+        ("unclear", "Unclear or edited"),
+    ]
+
+    claim = models.ForeignKey(Claim, on_delete=models.PROTECT)
+    # Optional: a "missing bill" flag has no bill to point at
+    bill = models.ForeignKey(Bill, on_delete=models.PROTECT, null=True, blank=True)
+    flag_type = models.CharField(max_length=20, choices=FLAG_TYPES)
+    reason = models.TextField()  # text HR reads
+    created_at = models.DateTimeField(auto_now_add=True)  # set automatically
+
+    def __str__(self):
+        return f"{self.flag_type} on claim {self.claim_id}"
