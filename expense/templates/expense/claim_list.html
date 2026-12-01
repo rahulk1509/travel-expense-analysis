@@ -1,0 +1,6 @@
+<h1>Claims</h1>
+<ul>
+  {% for claim in claims %}
+    <li>Claim {{ claim.id }} - {{ claim.status }}</li>
+  {% endfor %}
+</ul>
