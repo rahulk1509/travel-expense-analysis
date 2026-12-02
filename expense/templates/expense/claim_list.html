@@ -1,6 +1,13 @@
 <h1>Claims</h1>
 <ul>
   {% for claim in claims %}
-    <li>Claim {{ claim.id }} - {{ claim.status }}</li>
+    <li>
+      Claim {{ claim.id }}: {{ claim.trip.employee.name }} - {{ claim.trip.city }} - {{ claim.status }}
+      <ul>
+        {% for bill in claim.bill_set.all %}
+          <li>{{ bill.category }} - {{ bill.amount }}</li>
+        {% endfor %}
+      </ul>
+    </li>
   {% endfor %}
 </ul>

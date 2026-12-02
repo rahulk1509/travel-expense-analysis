@@ -8,6 +8,16 @@ CATEGORY_CHOICES = [
     ("local_transport", "Local transport"),
 ]
 
+# Shared by Employee and PolicyLimit. A grade that does not match a
+# PolicyLimit row switches the policy check off silently - no error, no flag -
+# so the allowed values are also enforced by the database.
+GRADE_CHOICES = [
+    ("M1", "M1"),
+    ("M2", "M2"),
+    ("M3", "M3"),
+]
+GRADE_VALUES = [value for value, _label in GRADE_CHOICES]
+
 
 class Employee(models.Model):
     employee_code = models.CharField(max_length=20, unique=True)  # no repeats
@@ -15,13 +25,27 @@ class Employee(models.Model):
     phone = models.CharField(max_length=10)
     email = models.EmailField()  # checks email format
     department = models.CharField(max_length=50)
-    grade = models.CharField(max_length=10)  # e.g. M2, decides the limit
+    grade = models.CharField(max_length=10, choices=GRADE_CHOICES)  # decides the limit
+
+    class Meta:
+        constraints = [
+            # choices only protect forms and admin; this protects the table
+            models.CheckConstraint(
+                condition=models.Q(grade__in=GRADE_VALUES),
+                name="employee_grade_is_valid",
+            )
+        ]
 
     def __str__(self):
         return f"{self.name} ({self.employee_code})"
 
 
 class Trip(models.Model):
+    class Status(models.TextChoices):
+        APPROVED = "approved", "Approved"
+        COMPLETED = "completed", "Completed"
+        CANCELLED = "cancelled", "Cancelled"
+
     # Many trips per employee, so the foreign key sits here
     employee = models.ForeignKey(Employee, on_delete=models.PROTECT)
     source = models.CharField(max_length=100)
@@ -29,16 +53,27 @@ class Trip(models.Model):
     start_date = models.DateField()  # bills outside these dates get flagged
     end_date = models.DateField()
     advance_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.APPROVED
+    )
 
     def __str__(self):
         return f"{self.employee.name}: {self.source} to {self.city}"
 
 
 class Claim(models.Model):
+    class Status(models.TextChoices):
+        SUBMITTED = "submitted", "Submitted"
+        FLAGGED = "flagged", "Flagged"
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+        QUERY = "query", "Query"
+
     trip = models.ForeignKey(Trip, on_delete=models.PROTECT)
     submitted_on = models.DateField(auto_now_add=True)  # set automatically
-    # submitted / flagged / approved / rejected / query
-    status = models.CharField(max_length=20, default="submitted")
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.SUBMITTED
+    )
     hr_comment = models.TextField(blank=True)  # optional
 
     def __str__(self):
@@ -61,7 +96,7 @@ class Bill(models.Model):
 
 class PolicyLimit(models.Model):
     # HR edits this table; the policy check reads it
-    grade = models.CharField(max_length=10)  # matches Employee.grade
+    grade = models.CharField(max_length=10, choices=GRADE_CHOICES)  # Employee.grade
     city = models.CharField(max_length=100)  # matches Trip.city
     category = models.CharField(max_length=20, choices=CATEGORY_CHOICES)
     limit_amount = models.DecimalField(max_digits=10, decimal_places=2)
@@ -72,7 +107,11 @@ class PolicyLimit(models.Model):
             models.UniqueConstraint(
                 fields=["grade", "city", "category"],
                 name="unique_policy_limit",
-            )
+            ),
+            models.CheckConstraint(
+                condition=models.Q(grade__in=GRADE_VALUES),
+                name="policylimit_grade_is_valid",
+            ),
         ]
 
     def __str__(self):

@@ -4,7 +4,11 @@ from .forms import BillForm
 
 
 def claim_list(request):
-    claims = Claim.objects.all()        # get all claims from the database
+    # select_related follows the forward foreign keys in one join;
+    # prefetch_related loads every claim's bills in a second query.
+    # Without these the template runs a query per claim per bill (N+1):
+    # fine with 3 claims, unusable with 300.
+    claims = Claim.objects.select_related("trip__employee").prefetch_related("bill_set")
     return render(request, "expense/claim_list.html", {"claims": claims})
 
 

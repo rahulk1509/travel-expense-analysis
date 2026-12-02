@@ -8,6 +8,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import ProtectedError
 from django.test import TestCase, override_settings
 
+from .forms import BillForm
 from .models import Bill, Claim, Employee, Flag, PolicyLimit, Trip
 
 # Uploaded files go to a throwaway folder, not your real media folder
@@ -132,3 +133,84 @@ class ExpenseModelTests(TestCase):
         self.assertEqual(self.claim.status, "submitted")
         self.claim.refresh_from_db()
         self.assertEqual(self.claim.status, "submitted")
+
+
+class BillFormGSTINTests(TestCase):
+    """The form, not the model: a bad GSTIN must be refused before saving."""
+
+    def setUp(self):
+        employee = Employee.objects.create(
+            employee_code="E900",
+            name="GST Tester",
+            phone="9000000000",
+            email="gst@example.com",
+            department="Sales",
+            grade="M1",
+        )
+        trip = Trip.objects.create(
+            employee=employee,
+            source="Chennai",
+            city="Mumbai",
+            start_date=datetime.date(2026, 11, 1),
+            end_date=datetime.date(2026, 11, 3),
+        )
+        self.claim = Claim.objects.create(trip=trip)
+
+    def make_form(self, gstin):
+        return BillForm(
+            data={
+                "claim": self.claim.pk,
+                "category": "hotel",
+                "gst_number": gstin,
+            },
+            files={
+                "file": SimpleUploadedFile(
+                    "bill.jpg", b"fake", content_type="image/jpeg"
+                )
+            },
+        )
+
+    # Proves a lowercase GSTIN is accepted and stored in capitals, so the
+    # same bill always produces the same string for duplicate detection
+    def test_lowercase_gstin_is_accepted_and_uppercased(self):
+        form = self.make_form("27abcde1234f1z5")
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.cleaned_data["gst_number"], "27ABCDE1234F1Z5")
+
+    # Proves the 9-character junk value that used to save is now refused
+    def test_invalid_gstin_is_rejected(self):
+        form = self.make_form("9809ijhoh")
+        self.assertFalse(form.is_valid())
+        self.assertIn("gst_number", form.errors)
+
+    # Proves a blank GSTIN is still allowed (auto, dhaba, small hotel)
+    def test_blank_gstin_is_allowed(self):
+        form = self.make_form("")
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.cleaned_data["gst_number"], "")
+
+
+class GradeConstraintTests(TestCase):
+    """Proves the database itself refuses a grade outside GRADE_CHOICES."""
+
+    def test_bad_grade_raises_integrity_error(self):
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Employee.objects.create(
+                    employee_code="E901",
+                    name="Typo Tester",
+                    phone="9000000001",
+                    email="typo@example.com",
+                    department="IT",
+                    grade="M@",  # the exact typo found in the real data
+                )
+
+    def test_bad_grade_on_policy_limit_raises_integrity_error(self):
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                PolicyLimit.objects.create(
+                    grade="m2",  # lowercase: a limit nobody would ever match
+                    city="Mumbai",
+                    category="hotel",
+                    limit_amount=4000,
+                )
