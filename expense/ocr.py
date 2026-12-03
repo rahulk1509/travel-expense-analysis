@@ -1,4 +1,5 @@
 import re
+from datetime import datetime
 from decimal import Decimal
 
 import pytesseract
@@ -31,4 +32,19 @@ def find_amount(text):
         # Take the last match: the grand total comes after any sub total
         number = matches[-1].replace(",", "")  # "7,840.00" -> "7840.00"
         return Decimal(number)
+    return None  # not found: field stays empty for manual entry
+
+
+def find_date(text):
+    # After the word "Date", grab a day-month-year with -, / or . between the parts
+    match = re.search(
+        r"\bDate\b\D*(\d{1,2}[-/.]\d{1,2}[-/.]\d{4})", text, re.IGNORECASE
+    )
+    if match:
+        # strptime below expects dashes, so swap / and . for -
+        text_date = match.group(1).replace("/", "-").replace(".", "-")
+        try:
+            return datetime.strptime(text_date, "%d-%m-%Y").date()  # day first
+        except ValueError:
+            return None  # looks like a date but isn't one, e.g. 31-02-2026
     return None  # not found: field stays empty for manual entry

@@ -125,6 +125,9 @@ class Flag(models.Model):
         ("out_of_dates", "Outside trip dates"),
         ("missing", "Missing bill"),
         ("unclear", "Unclear or edited"),
+        # HR forgot to configure a limit for this grade/city/category.
+        # Not "unclear": the bill is readable, the rulebook is incomplete.
+        ("policy_missing", "No policy limit set"),
     ]
 
     claim = models.ForeignKey(Claim, on_delete=models.PROTECT)

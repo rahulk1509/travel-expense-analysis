@@ -2,6 +2,7 @@
 import datetime
 import shutil
 import tempfile
+from decimal import Decimal
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
@@ -10,6 +11,7 @@ from django.test import TestCase, override_settings
 
 from .forms import BillForm
 from .models import Bill, Claim, Employee, Flag, PolicyLimit, Trip
+from .ocr import find_amount,find_date,find_gst
 
 # Uploaded files go to a throwaway folder, not your real media folder
 TEMP_MEDIA = tempfile.mkdtemp()
@@ -214,3 +216,37 @@ class GradeConstraintTests(TestCase):
                     category="hotel",
                     limit_amount=4000,
                 )
+
+class OcrExtractionTests(TestCase):
+    # Proves the grand total is picked, not the sub total
+    def test_amount_takes_last_total(self):
+        text = "SUB TOTAL 7,000.00\nGRAND TOTAL 7,840.00"
+        self.assertEqual(find_amount(text), Decimal("7840.00"))
+
+    # Proves an amount without decimals still works
+    def test_amount_without_decimals(self):
+        self.assertEqual(find_amount("Total: 450"), Decimal("450"))
+
+    # Proves no TOTAL line gives None instead of a crash
+    def test_amount_missing_returns_none(self):
+        self.assertIsNone(find_amount("CGST @6% 420.00"))
+
+    # Proves a valid 15-character GSTIN is found
+    def test_gst_valid(self):
+        self.assertEqual(find_gst("GSTIN: 33ABCDE1234F1Z5"), "33ABCDE1234F1Z5")
+
+    # Proves a 16-character GSTIN is rejected
+    def test_gst_too_long_returns_none(self):
+        self.assertIsNone(find_gst("GSTIN: 33ABCDE1234F12Z5"))
+
+    # Proves the Date line is used, with slashes allowed
+    def test_date_with_slashes(self):
+        self.assertEqual(find_date("Bill Date: 05/12/2026"), datetime.date(2026, 12, 5))
+
+    # Proves check-in dates are ignored
+    def test_date_ignores_checkin(self):
+        self.assertIsNone(find_date("Check-in: 26-11-2026"))
+
+    # Proves an impossible date returns None
+    def test_date_impossible_returns_none(self):
+        self.assertIsNone(find_date("Date 31-02-2026"))
