@@ -9,10 +9,16 @@ from django.db import IntegrityError, transaction
 from django.db.models import ProtectedError
 from django.test import TestCase, override_settings
 
-from .checks import check_claim
+from .checks import check_claim, claim_settlement
 from .forms import BillForm
 from .models import Bill, Claim, Employee, Flag, PolicyLimit, Trip
-from .ocr import find_amount, find_date, find_gst, guess_category
+from .ocr import (
+    find_amount,
+    find_date,
+    find_gst,
+    guess_category,
+    guess_vendor,
+)
 
 # Uploaded files go to a throwaway folder, not your real media folder
 TEMP_MEDIA = tempfile.mkdtemp()
@@ -269,6 +275,40 @@ class OcrExtractionTests(TestCase):
     def test_category_word_boundary(self):
         self.assertIsNone(guess_category("business centre, invoice 55"))
 
+    # Proves the vendor is the first non-empty line, stripped
+    def test_vendor_first_line(self):
+        text = "\n\nHOTEL TAJ\nRoom 204\nTotal 4000"
+        self.assertEqual(guess_vendor(text), "HOTEL TAJ")
+
+    # Proves an amount printed on the line after TOTAL is still found
+    def test_amount_on_next_line(self):
+        self.assertEqual(find_amount("ROUND TOTAL (RM):\n9.00"), Decimal("9.00"))
+
+    # Proves NETT TOTAL wins over TOTAL AMOUNT (7.72 vs the real 7.70)
+    def test_amount_nett_total_beats_total_amount(self):
+        text = "TOTAL AMOUNT: RM7.72\nROUNDING: -RM0.02\nNETT TOTAL: RM7.70"
+        self.assertEqual(find_amount(text), Decimal("7.70"))
+
+    # Proves a bill that only shows a subtotal still returns an amount
+    def test_amount_falls_back_to_subtotal(self):
+        self.assertEqual(find_amount("SUBTOTAL\nRM20.40\nCASH\nRM20.40"), Decimal("20.40"))
+
+    # Proves TOTAL GST is not mistaken for the total
+    def test_amount_ignores_total_gst(self):
+        self.assertIsNone(find_amount("TOTAL GST :\n0.24"))
+
+    # Proves a 2-digit year date is accepted
+    def test_date_two_digit_year(self):
+        self.assertEqual(find_date("BIZDATE: 12/03/18"), datetime.date(2018, 3, 12))
+
+    # Proves a date is found even without the word "Date" on the line
+    def test_date_without_label(self):
+        self.assertEqual(find_date("04-05-2018 16:07"), datetime.date(2018, 5, 4))
+
+    # Proves a date written with a month name is accepted
+    def test_date_word_month(self):
+        self.assertEqual(find_date("04 JUN 2018 18:28"), datetime.date(2018, 6, 4))
+
 
 @override_settings(MEDIA_ROOT=TEMP_MEDIA)
 class ClaimCheckTests(TestCase):
@@ -346,9 +386,9 @@ class ClaimCheckTests(TestCase):
     def test_running_twice_does_not_duplicate_flags(self):
         self.make_bill(datetime.date(2026, 11, 10), 6000)
         check_claim(self.claim)
-        first = Flag.objects.count()
+        first = Flag.objects.filter(claim=self.claim).count()
         check_claim(self.claim)
-        self.assertEqual(Flag.objects.count(), first)
+        self.assertEqual(Flag.objects.filter(claim=self.claim).count(), first)
 
     # Proves a category with no PolicyLimit row raises a policy_missing flag
     def test_no_policy_limit_raises_policy_missing(self):
@@ -358,7 +398,7 @@ class ClaimCheckTests(TestCase):
             Flag.objects.filter(bill=bill, flag_type="policy_missing").exists()
         )
 
-        # Proves a bill with no amount is flagged unclear
+    # Proves a bill with no amount is flagged unclear
     def test_missing_amount_is_flagged_unclear(self):
         bill = self.make_bill(datetime.date(2026, 11, 2), None)
         check_claim(self.claim)
@@ -370,7 +410,7 @@ class ClaimCheckTests(TestCase):
         check_claim(self.claim)
         self.assertTrue(Flag.objects.filter(bill=bill, flag_type="unclear").exists())
 
-        # Proves a second bill with the same date, amount and GSTIN is flagged duplicate
+    # Proves a second bill with the same date, amount and GSTIN is flagged duplicate
     def test_same_bill_twice_is_flagged_duplicate(self):
         first = self.make_bill(datetime.date(2026, 11, 2), 4000)
         second = self.make_bill(datetime.date(2026, 11, 2), 4000)
@@ -392,7 +432,9 @@ class ClaimCheckTests(TestCase):
         dup = Bill.objects.create(
             claim=other_claim,
             file=SimpleUploadedFile("b2.jpg", b"fake", content_type="image/jpeg"),
-            bill_date=datetime.date(2026, 11, 2), amount=4000, category="hotel",
+            bill_date=datetime.date(2026, 11, 2),
+            amount=4000,
+            category="hotel",
         )
         check_claim(other_claim)
         self.assertTrue(Flag.objects.filter(bill=dup, flag_type="duplicate").exists())
@@ -404,7 +446,7 @@ class ClaimCheckTests(TestCase):
         check_claim(self.claim)
         self.assertFalse(Flag.objects.filter(flag_type="duplicate").exists())
 
-        # Proves two bills with the same date and amount and no GSTIN are treated
+    # Proves two bills with the same date and amount and no GSTIN are treated
     # as duplicates (decision: false alarms are cheaper than missed duplicates)
     def test_blank_gstin_same_date_and_amount_is_duplicate(self):
         self.make_bill(datetime.date(2026, 11, 2), 150, category="food")
@@ -412,34 +454,45 @@ class ClaimCheckTests(TestCase):
         check_claim(self.claim)
         self.assertTrue(Flag.objects.filter(bill=second, flag_type="duplicate").exists())
 
-        # Proves identical bills from two different employees are not duplicates
+    # Proves identical bills from two different employees are not duplicates
     def test_same_bill_from_different_employees_is_not_duplicate(self):
         self.make_bill(datetime.date(2026, 11, 2), 4000)
         other_emp = Employee.objects.create(
-            employee_code="E002", name="Ravi", phone="9000000002",
-            email="ravi@example.com", department="Sales", grade="M2",
+            employee_code="E002",
+            name="Ravi",
+            phone="9000000002",
+            email="ravi@example.com",
+            department="Sales",
+            grade="M2",
         )
         other_trip = Trip.objects.create(
-            employee=other_emp, source="Chennai", city="Mumbai",
-            start_date=datetime.date(2026, 11, 1), end_date=datetime.date(2026, 11, 3),
+            employee=other_emp,
+            source="Chennai",
+            city="Mumbai",
+            start_date=datetime.date(2026, 11, 1),
+            end_date=datetime.date(2026, 11, 3),
         )
         other_claim = Claim.objects.create(trip=other_trip)
         dup = Bill.objects.create(
             claim=other_claim,
             file=SimpleUploadedFile("b3.jpg", b"fake", content_type="image/jpeg"),
-            bill_date=datetime.date(2026, 11, 2), amount=4000, category="hotel",
+            bill_date=datetime.date(2026, 11, 2),
+            amount=4000,
+            category="hotel",
         )
         check_claim(other_claim)
         self.assertFalse(Flag.objects.filter(bill=dup, flag_type="duplicate").exists())
 
-            # Proves a claim with no bills is flagged missing
+    # Proves a claim with no bills is flagged missing
     def test_claim_with_no_bills_is_flagged_missing(self):
         check_claim(self.claim)
         self.assertTrue(
-            Flag.objects.filter(claim=self.claim, bill=None, flag_type="missing").exists()
+            Flag.objects.filter(
+                claim=self.claim, bill=None, flag_type="missing"
+            ).exists()
         )
 
-        # Proves settlement = bills total minus advance
+    # Proves settlement = bills total minus advance
     def test_settlement_balance(self):
         self.trip.advance_amount = 3000
         self.trip.save()
@@ -455,3 +508,31 @@ class ClaimCheckTests(TestCase):
         self.make_bill(datetime.date(2026, 11, 2), 4000)
         total, advance, balance = claim_settlement(self.claim)
         self.assertEqual(balance, -2000)
+
+    # Proves a bill missing both date and amount gets one unclear flag naming both
+    def test_missing_date_and_amount_gives_one_combined_unclear_flag(self):
+        bill = self.make_bill(None, None)
+        check_claim(self.claim)
+        flags = Flag.objects.filter(bill=bill, flag_type="unclear")
+        self.assertEqual(flags.count(), 1)
+        self.assertIn("date", flags.first().reason)
+        self.assertIn("amount", flags.first().reason)
+
+    # Proves a bill with no amount adds nothing to the settlement total
+    def test_settlement_ignores_bill_without_amount(self):
+        self.make_bill(datetime.date(2026, 11, 2), None)
+        self.make_bill(datetime.date(2026, 11, 3), 1000)
+        total, _advance, _balance = claim_settlement(self.claim)
+        self.assertEqual(total, Decimal("1000"))
+
+    # Proves fixing a bill clears the flags from the previous run
+    def test_fixed_bill_clears_flags(self):
+        bill = self.make_bill(datetime.date(2026, 11, 10), 6000)
+        check_claim(self.claim)
+        self.assertTrue(Flag.objects.filter(bill=bill).exists())
+
+        bill.bill_date = datetime.date(2026, 11, 2)
+        bill.amount = 4000
+        bill.save()
+        check_claim(self.claim)
+        self.assertFalse(Flag.objects.filter(bill=bill).exists())

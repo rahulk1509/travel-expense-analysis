@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from .models import Bill, Flag, PolicyLimit
 
 
@@ -10,9 +12,11 @@ def add_flag(claim, bill, flag_type, reason):
 
 
 def check_claim(claim):
+    # Rebuild flags every run, so a fixed bill loses its old flags
+    Flag.objects.filter(claim=claim).delete()
     # No bills attached: flag it and stop, since the other checks need bills
     if not claim.bill_set.exists():
-        add_flag(claim, None, "no_bills", "No bills attached to this claim")
+        add_flag(claim, None, "missing", "No bills attached to this claim")
         return
 
     trip = claim.trip
@@ -51,6 +55,7 @@ def check_claim(claim):
             original = Bill.objects.filter(
                 bill_date=bill.bill_date,
                 amount=bill.amount,
+                claim__trip__employee=trip.employee,
                 gst_number=bill.gst_number,
                 id__lt=bill.id,
             ).first()
@@ -58,13 +63,14 @@ def check_claim(claim):
                 add_flag(claim, bill, "duplicate",
                          f"Same date, amount and GSTIN as bill {original.id}")
 
+
 def claim_settlement(claim):
     # Add up every bill amount; a bill with no amount counts as nothing
     total = Decimal("0")
     for bill in claim.bill_set.all():
-        if bill.amount is not None:        # which test skips the unreadable ones?
-            total += bill.amount             # add this bill's amount
+        if bill.amount is not None:
+            total += bill.amount
 
-    advance = claim.trip.advance_amount         # the advance taken before the trip
+    advance = claim.trip.advance_amount  # the advance taken before the trip
     balance = total - advance
     return total, advance, balance
