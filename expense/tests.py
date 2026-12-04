@@ -369,3 +369,89 @@ class ClaimCheckTests(TestCase):
         bill = self.make_bill(None, 4000)
         check_claim(self.claim)
         self.assertTrue(Flag.objects.filter(bill=bill, flag_type="unclear").exists())
+
+        # Proves a second bill with the same date, amount and GSTIN is flagged duplicate
+    def test_same_bill_twice_is_flagged_duplicate(self):
+        first = self.make_bill(datetime.date(2026, 11, 2), 4000)
+        second = self.make_bill(datetime.date(2026, 11, 2), 4000)
+        check_claim(self.claim)
+        self.assertTrue(Flag.objects.filter(bill=second, flag_type="duplicate").exists())
+        self.assertFalse(Flag.objects.filter(bill=first, flag_type="duplicate").exists())
+
+    # Proves bills with different amounts are not duplicates
+    def test_different_amounts_are_not_duplicates(self):
+        self.make_bill(datetime.date(2026, 11, 2), 4000)
+        self.make_bill(datetime.date(2026, 11, 2), 4100)
+        check_claim(self.claim)
+        self.assertFalse(Flag.objects.filter(flag_type="duplicate").exists())
+
+    # Proves a duplicate in a different claim is also caught
+    def test_duplicate_across_claims_is_flagged(self):
+        self.make_bill(datetime.date(2026, 11, 2), 4000)
+        other_claim = Claim.objects.create(trip=self.trip)
+        dup = Bill.objects.create(
+            claim=other_claim,
+            file=SimpleUploadedFile("b2.jpg", b"fake", content_type="image/jpeg"),
+            bill_date=datetime.date(2026, 11, 2), amount=4000, category="hotel",
+        )
+        check_claim(other_claim)
+        self.assertTrue(Flag.objects.filter(bill=dup, flag_type="duplicate").exists())
+
+    # Proves bills with no amount are never called duplicates of each other
+    def test_unreadable_bills_are_not_duplicates(self):
+        self.make_bill(None, None)
+        self.make_bill(None, None)
+        check_claim(self.claim)
+        self.assertFalse(Flag.objects.filter(flag_type="duplicate").exists())
+
+        # Proves two bills with the same date and amount and no GSTIN are treated
+    # as duplicates (decision: false alarms are cheaper than missed duplicates)
+    def test_blank_gstin_same_date_and_amount_is_duplicate(self):
+        self.make_bill(datetime.date(2026, 11, 2), 150, category="food")
+        second = self.make_bill(datetime.date(2026, 11, 2), 150, category="food")
+        check_claim(self.claim)
+        self.assertTrue(Flag.objects.filter(bill=second, flag_type="duplicate").exists())
+
+        # Proves identical bills from two different employees are not duplicates
+    def test_same_bill_from_different_employees_is_not_duplicate(self):
+        self.make_bill(datetime.date(2026, 11, 2), 4000)
+        other_emp = Employee.objects.create(
+            employee_code="E002", name="Ravi", phone="9000000002",
+            email="ravi@example.com", department="Sales", grade="M2",
+        )
+        other_trip = Trip.objects.create(
+            employee=other_emp, source="Chennai", city="Mumbai",
+            start_date=datetime.date(2026, 11, 1), end_date=datetime.date(2026, 11, 3),
+        )
+        other_claim = Claim.objects.create(trip=other_trip)
+        dup = Bill.objects.create(
+            claim=other_claim,
+            file=SimpleUploadedFile("b3.jpg", b"fake", content_type="image/jpeg"),
+            bill_date=datetime.date(2026, 11, 2), amount=4000, category="hotel",
+        )
+        check_claim(other_claim)
+        self.assertFalse(Flag.objects.filter(bill=dup, flag_type="duplicate").exists())
+
+            # Proves a claim with no bills is flagged missing
+    def test_claim_with_no_bills_is_flagged_missing(self):
+        check_claim(self.claim)
+        self.assertTrue(
+            Flag.objects.filter(claim=self.claim, bill=None, flag_type="missing").exists()
+        )
+
+        # Proves settlement = bills total minus advance
+    def test_settlement_balance(self):
+        self.trip.advance_amount = 3000
+        self.trip.save()
+        self.make_bill(datetime.date(2026, 11, 2), 4000)
+        self.make_bill(datetime.date(2026, 11, 3), 1000, category="food")
+        total, advance, balance = claim_settlement(self.claim)
+        self.assertEqual((total, advance, balance), (5000, 3000, 2000))
+
+    # Proves a bigger advance than the bills gives a negative balance
+    def test_settlement_negative_when_advance_is_bigger(self):
+        self.trip.advance_amount = 6000
+        self.trip.save()
+        self.make_bill(datetime.date(2026, 11, 2), 4000)
+        total, advance, balance = claim_settlement(self.claim)
+        self.assertEqual(balance, -2000)
