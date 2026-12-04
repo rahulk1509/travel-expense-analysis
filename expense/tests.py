@@ -3,11 +3,13 @@ import datetime
 import shutil
 import tempfile
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
 from django.db.models import ProtectedError
 from django.test import TestCase, override_settings
+from django.urls import reverse
 
 from .checks import check_claim, claim_settlement
 from .forms import BillForm
@@ -536,3 +538,84 @@ class ClaimCheckTests(TestCase):
         bill.save()
         check_claim(self.claim)
         self.assertFalse(Flag.objects.filter(bill=bill).exists())
+
+
+@override_settings(MEDIA_ROOT=TEMP_MEDIA)
+class UploadBillOcrTests(TestCase):
+    """The upload view: OCR fills empty fields and the checks run."""
+
+    def setUp(self):
+        employee = Employee.objects.create(
+            employee_code="E500",
+            name="OCR Tester",
+            phone="9000000005",
+            email="ocr@example.com",
+            department="Sales",
+            grade="M2",
+        )
+        trip = Trip.objects.create(
+            employee=employee,
+            source="Chennai",
+            city="Mumbai",
+            start_date=datetime.date(2026, 11, 1),
+            end_date=datetime.date(2026, 11, 3),
+        )
+        self.claim = Claim.objects.create(trip=trip)
+
+    def post_bill(self, **extra):
+        # Helper: posts the upload form with a fake image
+        data = {"claim": self.claim.pk, "category": "hotel"}
+        data.update(extra)
+        data["file"] = SimpleUploadedFile(
+            "bill.jpg", b"fake image bytes", content_type="image/jpeg"
+        )
+        return self.client.post(reverse("upload_bill"), data)
+
+    # Proves OCR fills the four empty fields after the upload
+    @patch("expense.views.read_bill")
+    def test_ocr_fills_empty_fields(self, mock_read):
+        mock_read.return_value = (
+            "HOTEL TAJ\n"
+            "Bill Date: 02/11/2026\n"
+            "Grand Total 4000.00\n"
+            "GSTIN: 27ABCDE1234F1Z5\n"
+        )
+        response = self.post_bill()
+        self.assertRedirects(response, reverse("claim_list"))
+        bill = Bill.objects.get()
+        self.assertEqual(bill.bill_date, datetime.date(2026, 11, 2))
+        self.assertEqual(bill.amount, Decimal("4000.00"))
+        self.assertEqual(bill.vendor_name, "HOTEL TAJ")
+        self.assertEqual(bill.gst_number, "27ABCDE1234F1Z5")
+
+    # Proves a broken OCR run still saves the bill instead of crashing
+    @patch("expense.views.read_bill", side_effect=OSError("tesseract missing"))
+    def test_ocr_failure_still_saves_the_bill(self, mock_read):
+        response = self.post_bill()
+        self.assertRedirects(response, reverse("claim_list"))
+        bill = Bill.objects.get()
+        self.assertIsNone(bill.bill_date)
+        self.assertIsNone(bill.amount)
+
+    # Proves a value typed by the employee is never replaced by OCR
+    @patch("expense.views.read_bill")
+    def test_typed_values_are_not_overwritten(self, mock_read):
+        mock_read.return_value = "OTHER HOTEL\nDate: 09/11/2026\nGrand Total 9999.00"
+        self.post_bill(
+            bill_date="2026-11-02", amount="1500", vendor_name="Hotel Sun"
+        )
+        bill = Bill.objects.get()
+        self.assertEqual(bill.bill_date, datetime.date(2026, 11, 2))
+        self.assertEqual(bill.amount, Decimal("1500"))
+        self.assertEqual(bill.vendor_name, "Hotel Sun")
+
+    # Proves the upload runs check_claim, so the flags appear immediately
+    @patch("expense.views.read_bill")
+    def test_upload_runs_the_claim_checks(self, mock_read):
+        PolicyLimit.objects.create(
+            grade="M2", city="Mumbai", category="hotel", limit_amount=5000
+        )
+        mock_read.return_value = "HOTEL TAJ\nDate: 02/11/2026\nGrand Total 6000.00"
+        self.post_bill()
+        bill = Bill.objects.get()
+        self.assertTrue(Flag.objects.filter(bill=bill, flag_type="over_limit").exists())
