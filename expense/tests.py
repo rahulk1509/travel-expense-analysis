@@ -1,4 +1,4 @@
-# expenses/tests.py
+# expense/tests.py
 import datetime
 import shutil
 import tempfile
@@ -9,9 +9,10 @@ from django.db import IntegrityError, transaction
 from django.db.models import ProtectedError
 from django.test import TestCase, override_settings
 
+from .checks import check_claim
 from .forms import BillForm
 from .models import Bill, Claim, Employee, Flag, PolicyLimit, Trip
-from .ocr import find_amount,find_date,find_gst
+from .ocr import find_amount, find_date, find_gst, guess_category
 
 # Uploaded files go to a throwaway folder, not your real media folder
 TEMP_MEDIA = tempfile.mkdtemp()
@@ -70,7 +71,7 @@ class ExpenseModelTests(TestCase):
             with self.subTest(model=type(obj).__name__):
                 text = str(obj)
                 self.assertTrue(text.strip())
-                self.assertNotIn("object (", text)  # Django's unhelpful default
+                self.assertNotIn("object (", text)
 
     # Proves two employees cannot share an employee_code
     def test_duplicate_employee_code_raises_integrity_error(self):
@@ -159,6 +160,7 @@ class BillFormGSTINTests(TestCase):
         self.claim = Claim.objects.create(trip=trip)
 
     def make_form(self, gstin):
+        # Helper: builds a BillForm with the given GSTIN and a fake file
         return BillForm(
             data={
                 "claim": self.claim.pk,
@@ -195,6 +197,7 @@ class BillFormGSTINTests(TestCase):
 class GradeConstraintTests(TestCase):
     """Proves the database itself refuses a grade outside GRADE_CHOICES."""
 
+    # Proves a mistyped grade on an Employee is rejected by the database
     def test_bad_grade_raises_integrity_error(self):
         with self.assertRaises(IntegrityError):
             with transaction.atomic():
@@ -207,6 +210,7 @@ class GradeConstraintTests(TestCase):
                     grade="M@",  # the exact typo found in the real data
                 )
 
+    # Proves a lowercase grade on a PolicyLimit is rejected by the database
     def test_bad_grade_on_policy_limit_raises_integrity_error(self):
         with self.assertRaises(IntegrityError):
             with transaction.atomic():
@@ -216,6 +220,7 @@ class GradeConstraintTests(TestCase):
                     category="hotel",
                     limit_amount=4000,
                 )
+
 
 class OcrExtractionTests(TestCase):
     # Proves the grand total is picked, not the sub total
@@ -250,3 +255,117 @@ class OcrExtractionTests(TestCase):
     # Proves an impossible date returns None
     def test_date_impossible_returns_none(self):
         self.assertIsNone(find_date("Date 31-02-2026"))
+
+    # Proves hotel words in the text give the hotel category
+    def test_category_hotel_text(self):
+        text = "Room tariff 2500, check-in 26-11-2026"
+        self.assertEqual(guess_category(text), "hotel")
+
+    # Proves text with no category words gives None
+    def test_category_no_keywords_returns_none(self):
+        self.assertIsNone(guess_category("invoice number 1234"))
+
+    # Proves whole-word matching: "bus" must not match inside "business"
+    def test_category_word_boundary(self):
+        self.assertIsNone(guess_category("business centre, invoice 55"))
+
+
+@override_settings(MEDIA_ROOT=TEMP_MEDIA)
+class ClaimCheckTests(TestCase):
+    def setUp(self):
+        # M2 employee, Mumbai trip 1-3 Nov 2026, hotel limit 5000
+        self.employee = Employee.objects.create(
+            employee_code="E001",
+            name="Asha Rao",
+            phone="9876543210",
+            email="asha@example.com",
+            department="Sales",
+            grade="M2",
+        )
+        self.trip = Trip.objects.create(
+            employee=self.employee,
+            source="Chennai",
+            city="Mumbai",
+            start_date=datetime.date(2026, 11, 1),
+            end_date=datetime.date(2026, 11, 3),
+        )
+        self.claim = Claim.objects.create(trip=self.trip)
+        PolicyLimit.objects.create(
+            grade="M2", city="Mumbai", category="hotel", limit_amount=5000
+        )
+
+    def make_bill(self, bill_date, amount, category="hotel"):
+        # Helper: each test states only the values it cares about
+        return Bill.objects.create(
+            claim=self.claim,
+            file=SimpleUploadedFile("bill.jpg", b"fake", content_type="image/jpeg"),
+            bill_date=bill_date,
+            amount=amount,
+            category=category,
+        )
+
+    # Proves a bill inside the trip dates and under the limit raises no flags
+    def test_valid_bill_creates_no_flags(self):
+        self.make_bill(datetime.date(2026, 11, 2), 4000)
+        check_claim(self.claim)
+        self.assertEqual(Flag.objects.filter(claim=self.claim).count(), 0)
+
+    # Proves a bill dated after the trip ended is flagged out_of_dates
+    def test_bill_after_trip_is_flagged(self):
+        bill = self.make_bill(datetime.date(2026, 11, 10), 4000)
+        check_claim(self.claim)
+        self.assertTrue(
+            Flag.objects.filter(bill=bill, flag_type="out_of_dates").exists()
+        )
+
+    # Proves the trip start and end days themselves are valid (boundary check)
+    def test_boundary_dates_not_flagged(self):
+        self.make_bill(datetime.date(2026, 11, 1), 1000)
+        self.make_bill(datetime.date(2026, 11, 3), 1000)
+        check_claim(self.claim)
+        self.assertFalse(Flag.objects.filter(flag_type="out_of_dates").exists())
+
+    # Proves an amount above the policy limit is flagged over_limit
+    def test_bill_over_limit_is_flagged(self):
+        bill = self.make_bill(datetime.date(2026, 11, 2), 5001)
+        check_claim(self.claim)
+        self.assertTrue(Flag.objects.filter(bill=bill, flag_type="over_limit").exists())
+
+    # Proves an amount exactly equal to the limit is allowed (boundary check)
+    def test_bill_equal_to_limit_not_flagged(self):
+        self.make_bill(datetime.date(2026, 11, 2), 5000)
+        check_claim(self.claim)
+        self.assertFalse(Flag.objects.filter(flag_type="over_limit").exists())
+
+    # Proves a bill with no date or amount (OCR failed) does not crash the checks
+    def test_missing_date_and_amount_does_not_crash(self):
+        self.make_bill(None, None)
+        check_claim(self.claim)  # must not raise a TypeError on None
+
+    # Proves running the checks twice does not create duplicate flags
+    def test_running_twice_does_not_duplicate_flags(self):
+        self.make_bill(datetime.date(2026, 11, 10), 6000)
+        check_claim(self.claim)
+        first = Flag.objects.count()
+        check_claim(self.claim)
+        self.assertEqual(Flag.objects.count(), first)
+
+    # Proves a category with no PolicyLimit row raises a policy_missing flag
+    def test_no_policy_limit_raises_policy_missing(self):
+        bill = self.make_bill(datetime.date(2026, 11, 2), 800, category="food")
+        check_claim(self.claim)
+        self.assertTrue(
+            Flag.objects.filter(bill=bill, flag_type="policy_missing").exists()
+        )
+
+        # Proves a bill with no amount is flagged unclear
+    def test_missing_amount_is_flagged_unclear(self):
+        bill = self.make_bill(datetime.date(2026, 11, 2), None)
+        check_claim(self.claim)
+        self.assertTrue(Flag.objects.filter(bill=bill, flag_type="unclear").exists())
+
+    # Proves a bill with no date is flagged unclear
+    def test_missing_date_is_flagged_unclear(self):
+        bill = self.make_bill(None, 4000)
+        check_claim(self.claim)
+        self.assertTrue(Flag.objects.filter(bill=bill, flag_type="unclear").exists())

@@ -8,6 +8,12 @@ from PIL import Image
 # Where the Tesseract program is installed
 pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 
+CATEGORY_KEYWORDS = {
+    "hotel": ["room", "check-in", "tariff", "lodging"],
+    "food": ["restaurant", "meal", "dine", "menu"],
+    "travel": ["ticket", "pnr", "flight", "train", "bus"],
+    "local_transport": ["taxi", "cab", "auto", "ride", "fare"],
+}
 
 def read_bill(image_path):
     # Open the image given by the caller and return the text Tesseract reads
@@ -48,3 +54,11 @@ def find_date(text):
         except ValueError:
             return None  # looks like a date but isn't one, e.g. 31-02-2026
     return None  # not found: field stays empty for manual entry
+
+def guess_category(text):
+    # Look for category keywords; return the first match, else None
+    lowered = text.lower()
+    for category, words in CATEGORY_KEYWORDS.items():
+        if any(re.search(rf"\b{w}\b", lowered) for w in words):
+            return category
+    return None
