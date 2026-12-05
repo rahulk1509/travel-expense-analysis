@@ -1,6 +1,6 @@
-from django.shortcuts import render, redirect
+from django.shortcuts import render, redirect ,get_object_or_404
 
-from .checks import check_claim
+from .checks import check_claim , claim_settlement
 from .forms import BillForm
 from .models import Claim
 from .ocr import find_amount, find_date, find_gst, guess_vendor, read_bill
@@ -46,3 +46,27 @@ def upload_bill(request):
     else:
         form = BillForm()
     return render(request, "expense/upload_bill.html", {"form": form})
+
+def claim_detail(request, claim_id):
+    # 404 instead of a crash when the id does not exist
+    claim = get_object_or_404(Claim, pk=claim_id)
+    return render(request, "expense/claim_detail.html", {
+        "claim": claim,
+        "bills": claim.bill_set.all(),          # all bills of this claim
+        "flags": claim.flag_set.all(),          # all flags of this claim
+        "settlement": claim_settlement(claim),
+    })
+def review_claim(request, claim_id):
+    claim = get_object_or_404(Claim, pk=claim_id)
+
+    if request.method == "POST":
+            new_status = request.POST.get("status")
+            # Accept only the values the model knows about
+            if new_status in Claim.Status:
+                claim.status = new_status
+                claim.hr_comment = request.POST.get("hr_comment", "").strip()
+                claim.save()
+            return redirect("claim_detail", claim_id=claim.id)
+    
+    return redirect("claim_detail", claim_id=claim.id)
+    

@@ -539,7 +539,18 @@ class ClaimCheckTests(TestCase):
         check_claim(self.claim)
         self.assertFalse(Flag.objects.filter(bill=bill).exists())
 
+    # Proves fixing a bill clears the flags from the previous run
+    def test_fixed_bill_clears_flags(self):
+        bill = self.make_bill(datetime.date(2026, 11, 10), 6000)
+        check_claim(self.claim)
+        self.assertTrue(Flag.objects.filter(bill=bill).exists())
 
+        bill.bill_date = datetime.date(2026, 11, 2)
+        bill.amount = 4000
+        bill.save()
+        check_claim(self.claim)
+        self.assertFalse(Flag.objects.filter(bill=bill).exists())
+    
 @override_settings(MEDIA_ROOT=TEMP_MEDIA)
 class UploadBillOcrTests(TestCase):
     """The upload view: OCR fills empty fields and the checks run."""
@@ -619,3 +630,74 @@ class UploadBillOcrTests(TestCase):
         self.post_bill()
         bill = Bill.objects.get()
         self.assertTrue(Flag.objects.filter(bill=bill, flag_type="over_limit").exists())
+
+
+
+
+@override_settings(MEDIA_ROOT=TEMP_MEDIA)
+class ReviewClaimTests(TestCase):
+    """The HR decision: only valid statuses, comment saved, redirect after POST."""
+
+    def setUp(self):
+        employee = Employee.objects.create(
+            employee_code="E700",
+            name="Review Tester",
+            phone="9000000007",
+            email="review@example.com",
+            department="HR",
+            grade="M2",
+        )
+        trip = Trip.objects.create(
+            employee=employee,
+            source="Chennai",
+            city="Mumbai",
+            start_date=datetime.date(2026, 11, 1),
+            end_date=datetime.date(2026, 11, 3),
+        )
+        self.claim = Claim.objects.create(trip=trip)
+
+    def review(self, **extra):
+        # Helper: POSTs a decision to the review URL
+        data = {"status": "approved", "hr_comment": "Looks fine"}
+        data.update(extra)
+        return self.client.post(
+            reverse("review_claim", args=[self.claim.id]), data
+        )
+
+    # Proves Approve saves the status and the comment, then redirects
+    def test_approve_saves_status_and_comment(self):
+        response = self.review()
+        self.assertRedirects(
+            response, reverse("claim_detail", args=[self.claim.id])
+        )
+        self.claim.refresh_from_db()
+        self.assertEqual(self.claim.status, "approved")
+        self.assertEqual(self.claim.hr_comment, "Looks fine")
+
+    # Proves Reject saves its own status and comment
+    def test_reject_saves_status(self):
+        self.review(status="rejected", hr_comment="No invoice attached")
+        self.claim.refresh_from_db()
+        self.assertEqual(self.claim.status, "rejected")
+        self.assertEqual(self.claim.hr_comment, "No invoice attached")
+
+    # Proves a made-up status is not saved, and the comment is not saved either
+    def test_junk_status_is_ignored(self):
+        self.review(status="hacked")
+        self.claim.refresh_from_db()
+        self.assertEqual(self.claim.status, "submitted")
+        self.assertEqual(self.claim.hr_comment, "")
+
+    # Proves a plain GET changes nothing (only POST is accepted)
+    def test_get_does_not_change_anything(self):
+        response = self.client.get(reverse("review_claim", args=[self.claim.id]))
+        self.assertRedirects(
+            response, reverse("claim_detail", args=[self.claim.id])
+        )
+        self.claim.refresh_from_db()
+        self.assertEqual(self.claim.status, "submitted")
+
+    # Proves an id that does not exist gives a clean 404, not a crash
+    def test_missing_claim_returns_404(self):
+        response = self.client.get(reverse("review_claim", args=[9999]))
+        self.assertEqual(response.status_code, 404)

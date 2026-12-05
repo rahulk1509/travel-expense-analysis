@@ -1,0 +1,56 @@
+<h1>Claim {{ claim.id }}</h1>
+
+<p>
+  {{ claim.trip.employee.name }} ({{ claim.trip.employee.employee_code }})
+  - {{ claim.trip.source }} to {{ claim.trip.city }}
+  - {{ claim.trip.start_date }} to {{ claim.trip.end_date }}
+</p>
+
+<p>Status: {{ claim.get_status_display }}</p>
+
+<h2>Bills</h2>
+<table border="1">
+  <tr>
+    <th>Date</th><th>Category</th><th>Vendor</th>
+    <th>Amount</th><th>GSTIN</th><th>File</th>
+  </tr>
+  {% for bill in bills %}
+    <tr>
+      <td>{{ bill.bill_date|default:"-" }}</td>
+      <td>{{ bill.get_category_display }}</td>
+      <td>{{ bill.vendor_name|default:"-" }}</td>
+      <td>{{ bill.amount|default:"-" }}</td>
+      <td>{{ bill.gst_number|default:"-" }}</td>
+      <td><a href="{{ bill.file.url }}">view</a></td>
+    </tr>
+  {% empty %}
+    <tr><td colspan="6">No bills yet.</td></tr>
+  {% endfor %}
+</table>
+
+<h2>Flags</h2>
+<ul>
+  {% for flag in flags %}
+    <li>{{ flag.get_flag_type_display }}: {{ flag.reason }}</li>
+  {% empty %}
+    <li>No flags. All checks passed.</li>
+  {% endfor %}
+</ul>
+
+<h2>Settlement</h2>
+<p>Bills total: {{ settlement.0 }}</p>
+<p>Advance: {{ settlement.1 }}</p>
+<p>Balance: {{ settlement.2 }}</p>
+
+<p><a href="{% url 'claim_list' %}">Back to claims</a></p>
+
+<h2>HR review</h2>
+<form method="post" action="{% url 'review_claim' claim.id %}">
+  {% csrf_token %}
+  <p>
+    <textarea name="hr_comment" rows="3" cols="60">{{ claim.hr_comment }}</textarea>
+  </p>
+  <button type="submit" name="status" value="approved">Approve</button>
+  <button type="submit" name="status" value="rejected">Reject</button>
+  <button type="submit" name="status" value="query">Send query</button>
+</form>

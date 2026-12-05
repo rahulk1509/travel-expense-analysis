@@ -2,12 +2,18 @@
 <ul>
   {% for claim in claims %}
     <li>
-      Claim {{ claim.id }}: {{ claim.trip.employee.name }} - {{ claim.trip.city }} - {{ claim.status }}
+      <a href="{% url 'claim_detail' claim.id %}">Claim {{ claim.id }}</a>:
+      {{ claim.trip.employee.name }} - {{ claim.trip.city }} -
+      {{ claim.get_status_display }}
       <ul>
         {% for bill in claim.bill_set.all %}
-          <li>{{ bill.category }} - {{ bill.amount }}</li>
+          <li>{{ bill.get_category_display }} - {{ bill.amount|default:"-" }}</li>
+        {% empty %}
+          <li>No bills yet.</li>
         {% endfor %}
       </ul>
     </li>
+  {% empty %}
+    <li>No claims yet.</li>
   {% endfor %}
 </ul>
