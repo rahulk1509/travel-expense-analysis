@@ -171,6 +171,13 @@ def check_claim(claim):
                     )
 
 
+# Flags that are somebody's fault or somebody's problem. policy_missing is
+# neither: the policy simply has no number for that cell, and the app says so
+# instead of guessing. Counting it as "flagged" would fill HR's queue with
+# normal meal bills and make the Flagged counter meaningless.
+DECISION_FLAG_TYPES = ("over_limit", "duplicate", "out_of_dates", "missing", "unclear")
+
+
 def sync_claim_status(claim):
     """Point a waiting claim's status at what the last policy check found.
 
@@ -182,7 +189,9 @@ def sync_claim_status(claim):
         return claim.status
 
     claim.status = (
-        Claim.Status.FLAGGED if claim.flag_set.exists() else Claim.Status.SUBMITTED
+        Claim.Status.FLAGGED if claim.flag_set.filter(
+            flag_type__in=DECISION_FLAG_TYPES
+        ).exists() else Claim.Status.SUBMITTED
     )
     claim.save(update_fields=["status"])
     return claim.status

@@ -14,7 +14,7 @@ is what the application actually decided.
 import datetime as dt
 from decimal import Decimal
 
-from expense.checks import check_claim
+from expense.checks import check_claim, sync_claim_status
 from expense.models import Bill, Claim, Employee, Flag, Trip
 
 PREFIX = "DEMO-"
@@ -192,11 +192,10 @@ def main():
         claim_id=28,
     )
 
-    # Point the fresh findings at the claims that need a decision.
+    # Point the fresh findings at the claims that need a decision, using the
+    # same rule the upload view uses: a policy gap alone is a note, not a flag.
     for claim in (clean, over, dup, dated, no_policy, mixed):
-        if claim.flag_set.exists():
-            claim.status = Claim.Status.FLAGGED
-            claim.save(update_fields=["status"])
+        sync_claim_status(claim)
 
     print("demo claims:", Claim.objects.filter(
         trip__employee__employee_code__startswith=PREFIX).count())

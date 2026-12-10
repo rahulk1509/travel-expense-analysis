@@ -2,7 +2,12 @@ from django.db.models import Count, Q, Sum
 from django.db.models.functions import TruncMonth
 from django.shortcuts import render, redirect ,get_object_or_404
 
-from .checks import check_claim, claim_settlement, sync_claim_status
+from .checks import (
+    check_claim,
+    claim_settlement,
+    sync_claim_status,
+    DECISION_FLAG_TYPES,
+)
 from .forms import BillEditForm, BillForm
 from .models import Bill, CATEGORY_CHOICES, Claim
 from .ocr import find_amount, find_date, find_gst, guess_vendor, read_bill
@@ -98,7 +103,9 @@ def dashboard(request):
             flag_count=Count("flag", distinct=True),
             bill_count=Count("bill", distinct=True),
         )
-        .filter(flag_count__gt=0)
+        # Only the flags that need a decision; a missing policy limit is a note,
+        # not a problem with the claim (see checks.DECISION_FLAG_TYPES).
+        .filter(flag__flag_type__in=DECISION_FLAG_TYPES)
         .select_related("trip__employee")
         .order_by("-flag_count", "-id")[:6]
     )

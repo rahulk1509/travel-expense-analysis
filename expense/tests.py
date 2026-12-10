@@ -535,6 +535,29 @@ class ClaimCheckTests(TestCase):
             Flag.objects.filter(bill=bill, flag_type="policy_missing").exists()
         )
 
+    # Proves a missing policy limit alone does not mark the claim as a problem:
+    # the finding is shown, but HR's Flagged queue stays for real violations
+    def test_policy_missing_alone_leaves_the_claim_submitted(self):
+        self.claim.status = Claim.Status.SUBMITTED
+        self.claim.save(update_fields=["status"])
+        self.make_bill(datetime.date(2026, 11, 2), 800, category="food")
+        check_claim(self.claim)
+        sync_claim_status(self.claim)
+        self.claim.refresh_from_db()
+        self.assertEqual(self.claim.status, Claim.Status.SUBMITTED)
+
+    # Proves a real violation still flags the claim when a policy gap is also
+    # reported on the same claim
+    def test_policy_missing_does_not_hide_a_real_violation(self):
+        self.claim.status = Claim.Status.SUBMITTED
+        self.claim.save(update_fields=["status"])
+        self.make_bill(datetime.date(2026, 11, 2), 800, category="food")
+        self.make_bill(datetime.date(2026, 11, 2), 20000, category="hotel")
+        check_claim(self.claim)
+        sync_claim_status(self.claim)
+        self.claim.refresh_from_db()
+        self.assertEqual(self.claim.status, Claim.Status.FLAGGED)
+
     # Proves a category the policy has no daily figure for (levels 1-4 again)
     # is reported as not checkable, not approved and not failed
     def test_reasonable_actuals_is_reported_not_judged(self):
@@ -1159,6 +1182,14 @@ class DashboardTests(TestCase):
                                                 self.sales_claim.id])
         self.assertEqual(rows[0].flag_count, 2)
         self.assertEqual(rows[0].bill_count, 1)
+
+    # Proves a policy gap does not put a claim on the "most flagged" list:
+    # the list is for claims with something HR must act on
+    def test_policy_missing_alone_is_not_listed_as_flagged(self):
+        Flag.objects.create(claim=self.sales_claim, flag_type="policy_missing",
+                            reason="Boarding is reasonable actuals")
+        rows = list(self.context()["most_flagged"])
+        self.assertNotIn(self.sales_claim.id, [r.id for r in rows])
 
     # Proves a bar is never wider than the track
     def test_shares_are_percentages_of_the_leader(self):
