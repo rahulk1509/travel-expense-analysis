@@ -11,9 +11,9 @@ from django.db.models import ProtectedError
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
-from .checks import check_claim, claim_settlement
-from .forms import BillForm
-from .models import Bill, Claim, Employee, Flag, PolicyLimit, Trip
+from .checks import check_claim, claim_settlement, sync_claim_status
+from .forms import BillEditForm, BillForm
+from .models import Bill, CityTier, Claim, Employee, Flag, PolicyLimit, Trip
 from .ocr import (
     find_amount,
     find_date,
@@ -94,15 +94,16 @@ class ExpenseModelTests(TestCase):
                     grade="M1",
                 )
 
-    # Proves the unique rule blocks two limits for the same grade + city + category
+    # Proves the unique rule blocks two limits for the same level + tier + category
     def test_duplicate_policy_limit_raises_integrity_error(self):
         PolicyLimit.objects.create(
-            grade="M2", city="Mumbai", category="hotel", limit_amount=5000
+            level=3, city_tier="A", category="accommodation", limit_per_day=5000
         )
         with self.assertRaises(IntegrityError):
             with transaction.atomic():
                 PolicyLimit.objects.create(
-                    grade="M2", city="Mumbai", category="hotel", limit_amount=6000
+                    level=3, city_tier="A", category="accommodation",
+                    limit_per_day=6000,
                 )
 
     # Proves PROTECT stops deleting an employee who still has a trip
@@ -218,15 +219,15 @@ class GradeConstraintTests(TestCase):
                     grade="M@",  # the exact typo found in the real data
                 )
 
-    # Proves a lowercase grade on a PolicyLimit is rejected by the database
-    def test_bad_grade_on_policy_limit_raises_integrity_error(self):
+    # Proves a level outside the policy's 1-7 range is rejected by the database
+    def test_level_outside_the_policy_raises_integrity_error(self):
         with self.assertRaises(IntegrityError):
             with transaction.atomic():
                 PolicyLimit.objects.create(
-                    grade="m2",  # lowercase: a limit nobody would ever match
-                    city="Mumbai",
-                    category="hotel",
-                    limit_amount=4000,
+                    level=9,  # the policy only defines levels 1 to 7
+                    city_tier="A",
+                    category="accommodation",
+                    limit_per_day=4000,
                 )
 
 
@@ -315,7 +316,8 @@ class OcrExtractionTests(TestCase):
 @override_settings(MEDIA_ROOT=TEMP_MEDIA)
 class ClaimCheckTests(TestCase):
     def setUp(self):
-        # M2 employee, Mumbai trip 1-3 Nov 2026, hotel limit 5000
+        # M2 employee (policy Level 3), Mumbai trip 1-3 Nov 2026 = 2 nights,
+        # accommodation limit 5000 per night, so 10,000 for the stay.
         self.employee = Employee.objects.create(
             employee_code="E001",
             name="Asha Rao",
@@ -332,11 +334,14 @@ class ClaimCheckTests(TestCase):
             end_date=datetime.date(2026, 11, 3),
         )
         self.claim = Claim.objects.create(trip=self.trip)
+        # Mumbai is a Tier A city in the policy; the check reads the tier from
+        # this table, so it has to exist before a limit can be looked up.
+        CityTier.objects.create(city="Mumbai", tier="A")
         PolicyLimit.objects.create(
-            grade="M2", city="Mumbai", category="hotel", limit_amount=5000
+            level=3, city_tier="A", category="accommodation", limit_per_day=5000
         )
 
-    def make_bill(self, bill_date, amount, category="hotel"):
+    def make_bill(self, bill_date, amount, category="hotel", tax_amount=None):
         # Helper: each test states only the values it cares about
         return Bill.objects.create(
             claim=self.claim,
@@ -344,6 +349,7 @@ class ClaimCheckTests(TestCase):
             bill_date=bill_date,
             amount=amount,
             category=category,
+            tax_amount=tax_amount,
         )
 
     # Proves a bill inside the trip dates and under the limit raises no flags
@@ -351,6 +357,21 @@ class ClaimCheckTests(TestCase):
         self.make_bill(datetime.date(2026, 11, 2), 4000)
         check_claim(self.claim)
         self.assertEqual(Flag.objects.filter(claim=self.claim).count(), 0)
+
+    # Proves the employee grade is translated to the policy's level numbering
+    def test_grade_maps_to_policy_level(self):
+        self.assertEqual(self.employee.level, 3)  # M2 maps to Level 3
+
+    # Proves a city with no CityTier row is priced as "other cities" (Tier C),
+    # which is what the policy document says, rather than being left unchecked
+    def test_unlisted_city_uses_tier_c(self):
+        CityTier.objects.all().delete()  # Mumbai is no longer listed
+        PolicyLimit.objects.create(
+            level=3, city_tier="C", category="accommodation", limit_per_day=2000
+        )
+        bill = self.make_bill(datetime.date(2026, 11, 2), 9000)  # 4,500/night
+        check_claim(self.claim)
+        self.assertTrue(Flag.objects.filter(bill=bill, flag_type="over_limit").exists())
 
     # Proves a bill dated after the trip ended is flagged out_of_dates
     def test_bill_after_trip_is_flagged(self):
@@ -367,15 +388,30 @@ class ClaimCheckTests(TestCase):
         check_claim(self.claim)
         self.assertFalse(Flag.objects.filter(flag_type="out_of_dates").exists())
 
-    # Proves an amount above the policy limit is flagged over_limit
+    # Proves the limit is applied per night: 5001 for two nights is 2500 a
+    # night, inside the 5000 cap, so it must not be flagged
+    def test_total_under_limit_when_spread_over_nights(self):
+        self.make_bill(datetime.date(2026, 11, 2), 9000)
+        check_claim(self.claim)
+        self.assertFalse(Flag.objects.filter(flag_type="over_limit").exists())
+
+    # Proves room spend above the per-night limit is flagged over_limit
     def test_bill_over_limit_is_flagged(self):
-        bill = self.make_bill(datetime.date(2026, 11, 2), 5001)
+        bill = self.make_bill(datetime.date(2026, 11, 2), 10001)
         check_claim(self.claim)
         self.assertTrue(Flag.objects.filter(bill=bill, flag_type="over_limit").exists())
 
     # Proves an amount exactly equal to the limit is allowed (boundary check)
     def test_bill_equal_to_limit_not_flagged(self):
-        self.make_bill(datetime.date(2026, 11, 2), 5000)
+        self.make_bill(datetime.date(2026, 11, 2), 10000)
+        check_claim(self.claim)
+        self.assertFalse(Flag.objects.filter(flag_type="over_limit").exists())
+
+    # Proves the GST on a hotel bill is taken off before the room limit is
+    # applied, because the policy caps room charges excluding taxes
+    def test_tax_is_excluded_from_the_room_limit(self):
+        # 10,400 including 900 tax = 9,500 room charge, 4,750 a night
+        self.make_bill(datetime.date(2026, 11, 2), 10400, tax_amount=900)
         check_claim(self.claim)
         self.assertFalse(Flag.objects.filter(flag_type="over_limit").exists())
 
@@ -399,6 +435,66 @@ class ClaimCheckTests(TestCase):
         self.assertTrue(
             Flag.objects.filter(bill=bill, flag_type="policy_missing").exists()
         )
+
+    # Proves a category the policy has no daily figure for (levels 1-4 again)
+    # is reported as not checkable, not approved and not failed
+    def test_reasonable_actuals_is_reported_not_judged(self):
+        PolicyLimit.objects.create(
+            level=3, city_tier="A", category="boarding", limit_per_day=None
+        )
+        bill = self.make_bill(datetime.date(2026, 11, 2), 5000, category="food")
+        check_claim(self.claim)
+        flag = Flag.objects.get(bill=bill, flag_type="policy_missing")
+        self.assertIn("reasonable actuals", flag.reason)
+        self.assertFalse(Flag.objects.filter(flag_type="over_limit").exists())
+
+    # Proves two meals on the same day are added together against the daily
+    # boarding limit, instead of each being judged on its own
+    def test_boarding_is_summed_per_day(self):
+        PolicyLimit.objects.create(
+            level=3, city_tier="A", category="boarding", limit_per_day=500
+        )
+        self.make_bill(datetime.date(2026, 11, 2), 300, category="food")
+        second = self.make_bill(datetime.date(2026, 11, 2), 400, category="food")
+        check_claim(self.claim)
+        self.assertTrue(
+            Flag.objects.filter(bill=second, flag_type="over_limit").exists()
+        )
+
+    # Proves two meals on different days are judged separately, not added
+    def test_boarding_on_different_days_is_not_added(self):
+        PolicyLimit.objects.create(
+            level=3, city_tier="A", category="boarding", limit_per_day=500
+        )
+        self.make_bill(datetime.date(2026, 11, 1), 300, category="food")
+        self.make_bill(datetime.date(2026, 11, 2), 300, category="food")
+        check_claim(self.claim)
+        self.assertFalse(Flag.objects.filter(flag_type="over_limit").exists())
+
+    # Proves a small charge the policy exempts from receipts is not reported as
+    # unreadable just because OCR could not read a handwritten slip
+    def test_small_charge_is_not_flagged_unclear(self):
+        bill = Bill.objects.create(
+            claim=self.claim,
+            file=SimpleUploadedFile("slip.jpg", b"fake", content_type="image/jpeg"),
+            category="local_transport",
+            amount=100,
+            no_receipt_needed=True,
+        )
+        check_claim(self.claim)
+        self.assertFalse(Flag.objects.filter(bill=bill, flag_type="unclear").exists())
+
+    # Proves the same slip is flagged unclear without the exemption, so the
+    # exemption is doing work rather than switching the check off
+    def test_small_charge_without_the_exemption_is_flagged_unclear(self):
+        bill = Bill.objects.create(
+            claim=self.claim,
+            file=SimpleUploadedFile("slip.jpg", b"fake", content_type="image/jpeg"),
+            category="local_transport",
+            amount=100,
+        )
+        check_claim(self.claim)
+        self.assertTrue(Flag.objects.filter(bill=bill, flag_type="unclear").exists())
 
     # Proves a bill with no amount is flagged unclear
     def test_missing_amount_is_flagged_unclear(self):
@@ -572,6 +668,7 @@ class UploadBillOcrTests(TestCase):
             end_date=datetime.date(2026, 11, 3),
         )
         self.claim = Claim.objects.create(trip=trip)
+        CityTier.objects.create(city="Mumbai", tier="A")
 
     def post_bill(self, **extra):
         # Helper: posts the upload form with a fake image
@@ -624,12 +721,48 @@ class UploadBillOcrTests(TestCase):
     @patch("expense.views.read_bill")
     def test_upload_runs_the_claim_checks(self, mock_read):
         PolicyLimit.objects.create(
-            grade="M2", city="Mumbai", category="hotel", limit_amount=5000
+            level=3, city_tier="A", category="accommodation", limit_per_day=2000
         )
         mock_read.return_value = "HOTEL TAJ\nDate: 02/11/2026\nGrand Total 6000.00"
         self.post_bill()
         bill = Bill.objects.get()
         self.assertTrue(Flag.objects.filter(bill=bill, flag_type="over_limit").exists())
+
+    # Proves a bill that breaks policy moves the claim to Flagged, so the
+    # list and the counter agree with the findings page
+    @patch("expense.views.read_bill")
+    def test_flagged_upload_marks_the_claim_flagged(self, mock_read):
+        PolicyLimit.objects.create(
+            level=3, city_tier="A", category="accommodation", limit_per_day=2000
+        )
+        mock_read.return_value = "HOTEL TAJ\nDate: 02/11/2026\nGrand Total 6000.00"
+        self.post_bill()
+        self.claim.refresh_from_db()
+        self.assertEqual(self.claim.status, Claim.Status.FLAGGED)
+
+    # Proves a clean upload leaves the claim waiting for HR, not flagged
+    @patch("expense.views.read_bill")
+    def test_clean_upload_leaves_the_claim_submitted(self, mock_read):
+        PolicyLimit.objects.create(
+            level=3, city_tier="A", category="accommodation", limit_per_day=2000
+        )
+        mock_read.return_value = "HOTEL TAJ\nDate: 02/11/2026\nGrand Total 1200.00"
+        self.post_bill()
+        self.claim.refresh_from_db()
+        self.assertEqual(self.claim.status, Claim.Status.SUBMITTED)
+
+    # Proves a human decision is never overwritten by a later upload
+    @patch("expense.views.read_bill")
+    def test_upload_does_not_reopen_a_decided_claim(self, mock_read):
+        PolicyLimit.objects.create(
+            level=3, city_tier="A", category="accommodation", limit_per_day=2000
+        )
+        self.claim.status = Claim.Status.APPROVED
+        self.claim.save(update_fields=["status"])
+        mock_read.return_value = "HOTEL TAJ\nDate: 02/11/2026\nGrand Total 6000.00"
+        self.post_bill()
+        self.claim.refresh_from_db()
+        self.assertEqual(self.claim.status, Claim.Status.APPROVED)
 
 
 
@@ -701,3 +834,230 @@ class ReviewClaimTests(TestCase):
     def test_missing_claim_returns_404(self):
         response = self.client.get(reverse("review_claim", args=[9999]))
         self.assertEqual(response.status_code, 404)
+
+
+@override_settings(MEDIA_ROOT=TEMP_MEDIA)
+class BillEditTests(TestCase):
+    """Correcting a misread bill: it saves, rechecks the claim, and never lies."""
+
+    def setUp(self):
+        employee = Employee.objects.create(
+            employee_code="E800",
+            name="Edit Tester",
+            phone="9000000008",
+            email="edit@example.com",
+            department="Finance",
+            grade="M2",
+        )
+        self.trip = Trip.objects.create(
+            employee=employee,
+            source="Chennai",
+            city="Mumbai",
+            start_date=datetime.date(2026, 11, 1),
+            end_date=datetime.date(2026, 11, 3),
+        )
+        self.claim = Claim.objects.create(trip=self.trip)
+        CityTier.objects.create(city="Mumbai", tier="A")
+        PolicyLimit.objects.create(
+            level=3, city_tier="A", category="accommodation", limit_per_day=2000
+        )
+        # A bill OCR read as 6000, which is over the 5000 limit for this grade
+        self.bill = Bill.objects.create(
+            claim=self.claim,
+            file=SimpleUploadedFile("bill.jpg", b"fake", content_type="image/jpeg"),
+            category="hotel",
+            bill_date=datetime.date(2026, 11, 2),
+            amount=Decimal("6000.00"),
+            vendor_name="Misread Hotel",
+        )
+        check_claim(self.claim)
+        sync_claim_status(self.claim)
+
+    def edit(self, **extra):
+        data = {
+            "category": "hotel",
+            "bill_date": "2026-11-02",
+            "amount": "6000.00",
+            "vendor_name": "Misread Hotel",
+            "gst_number": "",
+        }
+        data.update(extra)
+        return self.client.post(
+            reverse("bill_edit", args=[self.bill.id]), data
+        )
+
+    # Proves the page opens with the bill already loaded
+    def test_get_shows_the_form(self):
+        response = self.client.get(reverse("bill_edit", args=[self.bill.id]))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Misread Hotel")
+
+    # Proves a corrected amount is saved
+    def test_amount_is_saved(self):
+        self.edit(amount="1500.00")
+        self.bill.refresh_from_db()
+        self.assertEqual(self.bill.amount, Decimal("1500.00"))
+
+    # Proves fixing the amount removes the over-limit flag and returns the
+    # claim to the queue instead of leaving it stuck on Flagged
+    def test_fixing_the_bill_clears_the_flag_and_the_status(self):
+        self.assertEqual(self.claim.status, Claim.Status.FLAGGED)
+        self.edit(amount="1500.00")
+        self.assertFalse(Flag.objects.filter(claim=self.claim).exists())
+        self.claim.refresh_from_db()
+        self.assertEqual(self.claim.status, Claim.Status.SUBMITTED)
+
+    # Proves editing to a value over the limit raises the flag and the status
+    def test_editing_over_the_limit_flags_the_claim(self):
+        self.edit(amount="9000.00")
+        self.assertTrue(
+            Flag.objects.filter(claim=self.claim, flag_type="over_limit").exists()
+        )
+        self.claim.refresh_from_db()
+        self.assertEqual(self.claim.status, Claim.Status.FLAGGED)
+
+    # Proves the edit form cannot move a bill to a different claim
+    def test_claim_cannot_be_changed_through_the_form(self):
+        other = Claim.objects.create(trip=self.trip)
+        self.edit(claim=other.id)
+        self.bill.refresh_from_db()
+        self.assertEqual(self.bill.claim_id, self.claim.id)
+
+    # Proves a bad GSTIN is still rejected on the edit form
+    def test_invalid_gstin_is_rejected(self):
+        response = self.edit(gst_number="not-a-gstin")
+        self.assertEqual(response.status_code, 200)
+        self.bill.refresh_from_db()
+        self.assertEqual(self.bill.gst_number, "")
+
+    # Proves editing redirects back to the claim, not to the list
+    def test_edit_redirects_to_the_claim(self):
+        response = self.edit()
+        self.assertRedirects(
+            response, reverse("claim_detail", args=[self.claim.id])
+        )
+
+    # Proves a missing bill gives 404 rather than a crash
+    def test_missing_bill_returns_404(self):
+        response = self.client.get(reverse("bill_edit", args=[9999]))
+        self.assertEqual(response.status_code, 404)
+
+
+class DashboardTests(TestCase):
+    """Spend is grouped four ways, and every figure is a sum, not a count."""
+
+    def setUp(self):
+        sales = Employee.objects.create(
+            employee_code="D001", name="Asha Rao", phone="9000000021",
+            email="asha@example.com", department="Sales", grade="M2")
+        ops = Employee.objects.create(
+            employee_code="D002", name="Bala Krish", phone="9000000022",
+            email="bala@example.com", department="Operations", grade="M2")
+        self.sales_claim = Claim.objects.create(trip=Trip.objects.create(
+            employee=sales, source="Chennai", city="Coimbatore",
+            start_date=datetime.date(2026, 11, 1),
+            end_date=datetime.date(2026, 11, 5)))
+        self.ops_claim = Claim.objects.create(trip=Trip.objects.create(
+            employee=ops, source="Chennai", city="Coimbatore",
+            start_date=datetime.date(2026, 12, 1),
+            end_date=datetime.date(2026, 12, 5)))
+        # November: Sales 3000. December: Sales 1000 + Operations 6000.
+        self.make_bill(self.sales_claim, "hotel", "3000.00",
+                       datetime.date(2026, 11, 2))
+        self.make_bill(self.sales_claim, "food", "1000.00",
+                       datetime.date(2026, 12, 3))
+        self.make_bill(self.ops_claim, "travel", "6000.00",
+                       datetime.date(2026, 12, 4))
+
+    def make_bill(self, claim, category, amount, bill_date):
+        return Bill.objects.create(
+            claim=claim, file="bills/bill_01.jpg", category=category,
+            amount=Decimal(amount) if amount is not None else None,
+            bill_date=bill_date)
+
+    def context(self):
+        return self.client.get(reverse("dashboard")).context
+
+    # Proves the page opens
+    def test_page_renders(self):
+        response = self.client.get(reverse("dashboard"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Travel")
+
+    # Proves the headline figure is the sum of the amounts
+    def test_total_spend_is_the_sum_of_bills(self):
+        totals = self.context()["totals"]
+        self.assertEqual(totals["spend"], Decimal("10000.00"))
+        self.assertEqual(totals["bills"], 3)
+
+    # Proves the department split adds up and leads with the biggest
+    def test_department_totals(self):
+        rows = self.context()["by_department"]
+        self.assertEqual(rows[0]["label"], "Operations")
+        self.assertEqual(rows[0]["total"], Decimal("6000.00"))
+        self.assertEqual(rows[1]["label"], "Sales")
+        self.assertEqual(rows[1]["total"], Decimal("4000.00"))
+
+    # Proves the category key is shown as the label HR reads
+    def test_category_uses_the_readable_label(self):
+        self.make_bill(self.ops_claim, "local_transport", "300.00",
+                       datetime.date(2026, 12, 4))
+        labels = [row["label"] for row in self.context()["by_category"]]
+        self.assertIn("Local transport", labels)
+
+    # Proves months are oldest first, so the bars read like a calendar
+    def test_month_bars_run_oldest_to_newest(self):
+        rows = self.context()["by_month"]
+        self.assertEqual(
+            [row["label"].strftime("%Y-%m") for row in rows],
+            ["2026-11", "2026-12"],
+        )
+        self.assertEqual(rows[1]["total"], Decimal("7000.00"))
+
+    # Proves an undated bill lands in the total and is reported as excluded
+    # from the month chart, instead of vanishing without a word
+    def test_undated_bill_is_reported_not_hidden(self):
+        self.make_bill(self.sales_claim, "food", "500.00", None)
+        context = self.context()
+        self.assertEqual(context["undated"], Decimal("500.00"))
+        self.assertEqual(len(context["by_month"]), 2)  # still two months
+        self.assertEqual(context["totals"]["spend"], Decimal("10500.00"))
+
+    # Proves a bill with no amount is left out of the sum and the count,
+    # rather than being treated as zero spend
+    def test_bill_without_an_amount_is_not_counted(self):
+        self.make_bill(self.sales_claim, "hotel", None,
+                       datetime.date(2026, 11, 3))
+        totals = self.context()["totals"]
+        self.assertEqual(totals["bills"], 3)
+        self.assertEqual(totals["spend"], Decimal("10000.00"))
+
+    # Proves the flagged list is ordered by how bad the claim is
+    def test_most_flagged_lists_the_worst_claim_first(self):
+        for flag_type in ("over_limit", "out_of_dates"):
+            Flag.objects.create(claim=self.ops_claim, flag_type=flag_type,
+                                reason="test")
+        Flag.objects.create(claim=self.sales_claim, flag_type="over_limit",
+                            reason="test")
+        rows = list(self.context()["most_flagged"])
+        self.assertEqual([r.id for r in rows], [self.ops_claim.id,
+                                                self.sales_claim.id])
+        self.assertEqual(rows[0].flag_count, 2)
+        self.assertEqual(rows[0].bill_count, 1)
+
+    # Proves a bar is never wider than the track
+    def test_shares_are_percentages_of_the_leader(self):
+        rows = self.context()["by_department"]
+        self.assertEqual(rows[0]["pct"], 100.0)
+        self.assertEqual(rows[1]["pct"], 66.7)
+
+
+class EmptyDashboardTests(TestCase):
+    """A fresh install has no bills: the page must still open."""
+
+    def test_empty_database_still_renders(self):
+        response = self.client.get(reverse("dashboard"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(list(response.context["by_month"]), [])
+        self.assertEqual(list(response.context["most_flagged"]), [])
+        self.assertContains(response, "Total spend")

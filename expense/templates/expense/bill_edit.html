@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+
+{% block title %}Edit bill · C-{{ bill.claim.id }}{% endblock %}
+
+{% block content %}
+<a class="backlink" href="{% url 'claim_detail' bill.claim.id %}">← Claim C-{{ bill.claim.id }}</a>
+
+<div class="page-head">
+  <div>
+    <h1 class="page-title">Correct this <span class="accent">bill</span></h1>
+    <div class="rule"></div>
+    <p class="page-meta">
+      {{ bill.get_category_display }} for {{ bill.claim.trip.employee.name }} ·
+      {{ bill.claim.trip.source }} to {{ bill.claim.trip.city }}.
+      Saving re-runs the policy check on the whole claim.
+    </p>
+  </div>
+</div>
+
+<form class="form card" method="post" style="max-width: 760px;">
+  {% csrf_token %}
+  <div class="card-body">
+    {% if form.non_field_errors %}
+      <ul class="errorlist">{{ form.non_field_errors }}</ul>
+    {% endif %}
+
+    <div class="form-grid">
+      <div class="field">
+        <label for="{{ form.category.id_for_label }}">Category</label>
+        {{ form.category }}
+        {{ form.category.errors }}
+      </div>
+      <div class="field">
+        <label for="{{ form.bill_date.id_for_label }}">Bill date</label>
+        {{ form.bill_date }}
+        {{ form.bill_date.errors }}
+      </div>
+      <div class="field">
+        <label for="{{ form.amount.id_for_label }}">Amount (₹)</label>
+        {{ form.amount }}
+        {{ form.amount.errors }}
+      </div>
+      <div class="field">
+        <label for="{{ form.vendor_name.id_for_label }}">Vendor</label>
+        {{ form.vendor_name }}
+        {{ form.vendor_name.errors }}
+      </div>
+      <div class="field">
+        <label for="{{ form.gst_number.id_for_label }}">GSTIN</label>
+        {{ form.gst_number }}
+        {{ form.gst_number.errors }}
+      </div>
+      <div class="field">
+        <label for="{{ form.tax_amount.id_for_label }}">GST in this bill (₹)</label>
+        {{ form.tax_amount }}
+        <span class="helptext">{{ form.tax_amount.help_text }}</span>
+        {{ form.tax_amount.errors }}
+      </div>
+    </div>
+
+    <div class="field field-check">
+      <label for="{{ form.no_receipt_needed.id_for_label }}">
+        {{ form.no_receipt_needed }}
+        <span>Small charge, no receipt needed</span>
+      </label>
+      <span class="helptext">{{ form.no_receipt_needed.help_text }}</span>
+      {{ form.no_receipt_needed.errors }}
+    </div>
+
+    <div class="actions" style="margin-top: 6px;">
+      <button type="submit" class="btn btn-primary btn-lg">Save and recheck</button>
+      <a class="btn btn-lg" href="{% url 'claim_detail' bill.claim.id %}">Cancel</a>
+    </div>
+  </div>
+</form>
+
+{% if bill.file %}
+<div class="upload-form" style="max-width: 760px;">
+  <div class="card">
+    <div class="card-head">
+      <h2>Original scan</h2>
+      <span class="hint"><a href="{{ bill.file.url }}">Open full size</a></span>
+    </div>
+    <div class="card-body" style="padding-bottom: 0;">
+      <img src="{{ bill.file.url }}" alt="Scanned bill"
+           style="width: 100%; border: 1px solid var(--line); border-radius: 8px;">
+    </div>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

@@ -1,9 +1,87 @@
-<h1>Upload Bill</h1>
+{% extends "base.html" %}
 
-<form method="post" enctype="multipart/form-data">
+{% block title %}Upload bill{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1 class="page-title">Upload a <span class="accent">bill</span></h1>
+    <div class="rule"></div>
+    <p class="page-meta">
+      Date, amount, vendor and GSTIN are read from the image. Anything you type wins.
+    </p>
+  </div>
+</div>
+
+<form class="form card upload-form" method="post" enctype="multipart/form-data">
   {% csrf_token %}
-  {{ form.as_p }}
-  <button type="submit">Upload</button>
-</form>
+  <div class="card-body">
+    {% if form.non_field_errors %}
+      <ul class="errorlist">{{ form.non_field_errors }}</ul>
+    {% endif %}
 
-<a href="{% url 'claim_list' %}">Back to claims</a>
+    <div class="field field-full">
+      <label for="{{ form.file.id_for_label }}">Bill image or PDF</label>
+      {{ form.file }}
+      {% if form.file.help_text %}<span class="helptext">{{ form.file.help_text }}</span>{% endif %}
+      {{ form.file.errors }}
+    </div>
+
+    <div class="form-grid">
+      <div class="field">
+        <label for="{{ form.claim.id_for_label }}">Claim</label>
+        {{ form.claim }}
+        {{ form.claim.errors }}
+      </div>
+      <div class="field">
+        <label for="{{ form.category.id_for_label }}">Category</label>
+        {{ form.category }}
+        {{ form.category.errors }}
+      </div>
+      <div class="field">
+        <label for="{{ form.bill_date.id_for_label }}">Bill date</label>
+        {{ form.bill_date }}
+        {{ form.bill_date.errors }}
+      </div>
+      <div class="field">
+        <label for="{{ form.amount.id_for_label }}">Amount (₹)</label>
+        {{ form.amount }}
+        {{ form.amount.errors }}
+      </div>
+      <div class="field">
+        <label for="{{ form.vendor_name.id_for_label }}">Vendor</label>
+        {{ form.vendor_name }}
+        {{ form.vendor_name.errors }}
+      </div>
+      <div class="field">
+        <label for="{{ form.gst_number.id_for_label }}">GSTIN</label>
+        {{ form.gst_number }}
+        {% if form.gst_number.help_text %}
+          <span class="helptext">{{ form.gst_number.help_text }}</span>
+        {% endif %}
+        {{ form.gst_number.errors }}
+      </div>
+      <div class="field">
+        <label for="{{ form.tax_amount.id_for_label }}">GST in this bill (₹)</label>
+        {{ form.tax_amount }}
+        <span class="helptext">{{ form.tax_amount.help_text }}</span>
+        {{ form.tax_amount.errors }}
+      </div>
+    </div>
+
+    <div class="field field-check">
+      <label for="{{ form.no_receipt_needed.id_for_label }}">
+        {{ form.no_receipt_needed }}
+        <span>Small charge, no receipt needed</span>
+      </label>
+      <span class="helptext">{{ form.no_receipt_needed.help_text }}</span>
+      {{ form.no_receipt_needed.errors }}
+    </div>
+
+    <div class="actions" style="margin-top: 6px;">
+      <button type="submit" class="btn btn-primary btn-lg">Upload bill</button>
+      <a class="btn btn-lg" href="{% url 'claim_list' %}">Cancel</a>
+    </div>
+  </div>
+</form>
+{% endblock %}

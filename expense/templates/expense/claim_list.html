@@ -1,19 +1,69 @@
-<h1>Claims</h1>
-<ul>
-  {% for claim in claims %}
-    <li>
-      <a href="{% url 'claim_detail' claim.id %}">Claim {{ claim.id }}</a>:
-      {{ claim.trip.employee.name }} - {{ claim.trip.city }} -
-      {{ claim.get_status_display }}
-      <ul>
-        {% for bill in claim.bill_set.all %}
-          <li>{{ bill.get_category_display }} - {{ bill.amount|default:"-" }}</li>
+{% extends "base.html" %}
+
+{% block title %}Claims{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1 class="page-title">Open <span class="accent">claims</span></h1>
+    <div class="rule"></div>
+    <p class="page-meta">Every submitted claim, with the policy check already run.</p>
+  </div>
+</div>
+
+<div class="stats">
+  <div class="stat">
+    <div class="num">{{ summary.total }}</div>
+    <span class="lbl">Claims</span>
+  </div>
+  <div class="stat">
+    <div class="num">{{ summary.submitted }}</div>
+    <span class="lbl">Awaiting review</span>
+  </div>
+  <div class="stat{% if summary.flagged %} is-warn{% endif %}">
+    <div class="num">{{ summary.flagged }}</div>
+    <span class="lbl">Flagged</span>
+  </div>
+  <div class="stat">
+    <div class="num">{{ summary.approved }}</div>
+    <span class="lbl">Approved</span>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-head">
+    <h2>All claims</h2>
+    <span class="hint">Newest first</span>
+  </div>
+  <div class="table-scroll">
+    <table class="data claims-table">
+      <thead>
+        <tr>
+          <th>Claim</th>
+          <th>Employee</th>
+          <th>City</th>
+          <th>Status</th>
+          <th class="num">Bills</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for claim in claims %}
+          <tr>
+            <td class="strong"><a href="{% url 'claim_detail' claim.id %}">C-{{ claim.id }}</a></td>
+            <td>{{ claim.trip.employee.name }}</td>
+            <td>{{ claim.trip.city }}</td>
+            <td><span class="badge badge-{{ claim.status }}">{{ claim.get_status_display }}</span></td>
+            <td class="num">{{ claim.bill_set.all|length }}</td>
+          </tr>
         {% empty %}
-          <li>No bills yet.</li>
+          <tr>
+            <td colspan="5" class="empty">
+              No claims yet. <a href="{% url 'upload_bill' %}">Upload the first bill</a>.
+            </td>
+          </tr>
         {% endfor %}
-      </ul>
-    </li>
-  {% empty %}
-    <li>No claims yet.</li>
-  {% endfor %}
-</ul>
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

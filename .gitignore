@@ -5,7 +5,3 @@ db.sqlite3
 media/
 .env
 scripts/accuracy_*.txt
-
-# Impeccable: machine-local state only. config.json, DESIGN.md, surfaces/ and
-# critique/ignore.md belong in the repo; the runtime dirs ignore themselves.
-.impeccable/config.local.json

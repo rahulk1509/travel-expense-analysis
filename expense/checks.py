@@ -1,6 +1,17 @@
+from collections import defaultdict
 from decimal import Decimal
 
-from .models import Bill, Flag, PolicyLimit
+from .models import Bill, CityTier, Claim, Flag, PolicyLimit
+
+# Which policy rule a bill is judged under. Travel and local transport have no
+# per-day money limit in the policy: they are governed by mode entitlements
+# (II AC, Indigo or equivalent), which this app does not model. So they are not
+# compared against a rupee limit at all - inventing one would be worse than
+# saying nothing.
+LIMIT_CATEGORY = {
+    "hotel": PolicyLimit.ACCOMMODATION,
+    "food": PolicyLimit.BOARDING,
+}
 
 
 def add_flag(claim, bill, flag_type, reason):
@@ -9,6 +20,43 @@ def add_flag(claim, bill, flag_type, reason):
         claim=claim, bill=bill, flag_type=flag_type,
         defaults={"reason": reason},
     )
+
+
+def _tier_for(city):
+    # The policy prices cities by tier: Tier C is "other cities", i.e. the
+    # default bucket. Only the named A and B cities need a row, so an unlisted
+    # city gets C rather than a flag - that is what the document says.
+    row = CityTier.objects.filter(city__iexact=city).first()
+    return row.tier if row else "C"
+
+
+def _limit_for(level, tier, category):
+    if level is None:
+        return None
+    return PolicyLimit.objects.filter(
+        level=level, city_tier=tier, category=category
+    ).first()
+
+
+def _limit_problem(level, tier, limit, category):
+    """Say why a limit cannot be applied, or None when it can be."""
+    if level is None:
+        return "This employee's grade has no policy level configured"
+    if limit is None:
+        return f"No {category} limit set for Level {level}, Tier {tier} city"
+    if limit.limit_per_day is None:
+        # The policy says "reasonable actuals" here. There is no number to
+        # compare against, so HR decides; the app must not pretend otherwise.
+        return (
+            f"{category.capitalize()} for Level {level} is 'reasonable actuals' "
+            f"in the policy - HR judgement required"
+        )
+    return None
+
+
+def _biggest(bills):
+    # A flag points at one bill, so point it at the one carrying the money
+    return max(bills, key=lambda bill: bill.amount or 0)
 
 
 def check_claim(claim):
@@ -20,31 +68,31 @@ def check_claim(claim):
         return
 
     trip = claim.trip
+    level = trip.employee.level
+    tier = _tier_for(trip.city)
+    nights = trip.nights
+
+    accommodation = []
+    # Boarding is limited per day, so food bills are grouped by their date
+    boarding = defaultdict(list)
+
     for bill in claim.bill_set.all():
         unclear = []  # reasons why this bill cannot be fully checked
 
         # Date check
         if bill.bill_date is None:
-            unclear.append("Bill date could not be read, needs manual entry")
+            # A receipt-free small charge is written by hand, so nothing can be
+            # read from it; that is expected, not a problem to report.
+            if not bill.no_receipt_needed:
+                unclear.append("Bill date could not be read, needs manual entry")
         elif not (trip.start_date <= bill.bill_date <= trip.end_date):
             add_flag(claim, bill, "out_of_dates",
                      "Bill date is outside the trip dates")
 
-        # Amount and policy check
+        # The amount is needed whatever the policy says about receipts: a claim
+        # cannot be totalled without it.
         if bill.amount is None:
-            unclear.append("Bill amount could not be read, needs manual entry")
-        else:
-            limit = PolicyLimit.objects.filter(
-                grade=trip.employee.grade,
-                city=trip.city,
-                category=bill.category,
-            ).first()
-            if limit is None:
-                add_flag(claim, bill, "policy_missing",
-                         "No policy limit set for this grade, city and category")
-            elif bill.amount > limit.limit_amount:
-                add_flag(claim, bill, "over_limit",
-                         f"Amount {bill.amount} exceeds the limit {limit.limit_amount}")
+            unclear.append("Bill amount not entered")
 
         # One unclear flag per bill, listing everything that is missing
         if unclear:
@@ -62,6 +110,78 @@ def check_claim(claim):
             if original:
                 add_flag(claim, bill, "duplicate",
                          f"Same date, amount and GSTIN as bill {original.id}")
+
+        # Route the bill to its money rule. Bills with no amount cannot be
+        # judged, and were already reported as unclear above.
+        rule = LIMIT_CATEGORY.get(bill.category)
+        if rule is None or bill.amount is None:
+            continue
+        if rule == PolicyLimit.ACCOMMODATION:
+            accommodation.append(bill)
+        else:
+            boarding[bill.bill_date].append(bill)
+
+    # Accommodation: the policy caps room charges per night, excluding taxes.
+    if accommodation:
+        limit = _limit_for(level, tier, PolicyLimit.ACCOMMODATION)
+        problem = _limit_problem(level, tier, limit, "accommodation")
+        target = _biggest(accommodation)
+        if problem:
+            add_flag(claim, target, "policy_missing", problem)
+        else:
+            base = sum(
+                (
+                    bill.amount - (bill.tax_amount or Decimal("0"))
+                    for bill in accommodation
+                ),
+                Decimal("0"),
+            )
+            base = max(base, Decimal("0"))
+            per_night = base / nights
+            if per_night > limit.limit_per_day:
+                add_flag(
+                    claim, target, "over_limit",
+                    f"Rs {per_night:,.0f} per night exceeds the "
+                    f"Rs {limit.limit_per_day:,.0f} accommodation limit for "
+                    f"Level {level}, Tier {tier} city",
+                )
+
+    # Boarding: the same daily cap applies to each day of the trip, so the day
+    # is the unit, not the bill. Two meals on one day are added together.
+    if boarding:
+        limit = _limit_for(level, tier, PolicyLimit.BOARDING)
+        problem = _limit_problem(level, tier, limit, "boarding")
+        if problem:
+            all_bills = [bill for bills in boarding.values() for bill in bills]
+            add_flag(claim, _biggest(all_bills), "policy_missing", problem)
+        else:
+            for day, bills in boarding.items():
+                total = sum((bill.amount for bill in bills), Decimal("0"))
+                if total > limit.limit_per_day:
+                    when = day.strftime("%d %b %Y") if day else "an undated bill"
+                    add_flag(
+                        claim, _biggest(bills), "over_limit",
+                        f"Rs {total:,.0f} on {when} exceeds the "
+                        f"Rs {limit.limit_per_day:,.0f} boarding limit for "
+                        f"Level {level}, Tier {tier} city",
+                    )
+
+
+def sync_claim_status(claim):
+    """Point a waiting claim's status at what the last policy check found.
+
+    Only a claim still waiting for HR moves. Once a person has approved,
+    rejected or queried it, that decision stands: correcting a bill afterwards
+    must not silently reopen a claim they have already closed.
+    """
+    if claim.status not in (Claim.Status.SUBMITTED, Claim.Status.FLAGGED):
+        return claim.status
+
+    claim.status = (
+        Claim.Status.FLAGGED if claim.flag_set.exists() else Claim.Status.SUBMITTED
+    )
+    claim.save(update_fields=["status"])
+    return claim.status
 
 
 def claim_settlement(claim):

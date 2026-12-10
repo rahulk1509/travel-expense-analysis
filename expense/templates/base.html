@@ -1,0 +1,45 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Travel Expense{% endblock %} · Leap Green Energy</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Raleway:wght@700;800&family=Open+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+
+  <link rel="stylesheet" href="{% static 'expense/style.css' %}">
+</head>
+<body>
+  <div class="util">
+    <div class="wrap">
+      <span>CIN : U70101TZ2006PTC013130</span>
+      <span class="util-right">info@leapgreenenergy.com</span>
+    </div>
+  </div>
+
+  <header class="topbar">
+    <div class="wrap">
+      <a class="brand" href="{% url 'dashboard' %}">
+        <img src="{% static 'expense/leapgreen-logo.png' %}"
+             alt="Leap Green Energy — We Partner Your Tomorrow"
+             width="718" height="114">
+      </a>
+      <nav class="nav">
+        <a href="{% url 'dashboard' %}"
+           class="{% if request.resolver_match.url_name == 'dashboard' %}active{% endif %}">Dashboard</a>
+        <a href="{% url 'claim_list' %}"
+           class="{% if request.resolver_match.url_name == 'claim_list' or request.resolver_match.url_name == 'claim_detail' or request.resolver_match.url_name == 'bill_edit' %}active{% endif %}">Claims</a>
+        <a href="{% url 'upload_bill' %}"
+           class="{% if request.resolver_match.url_name == 'upload_bill' %}active{% endif %}">Upload bill</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap main">
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

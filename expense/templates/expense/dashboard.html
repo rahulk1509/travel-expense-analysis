@@ -1,0 +1,175 @@
+{% extends "base.html" %}
+{% load humanize %}
+
+{% block title %}Dashboard{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1 class="page-title">Travel <span class="accent">spend</span></h1>
+    <div class="rule"></div>
+    <p class="page-meta">
+      Where the money goes, built from every bill on file — not a separate report.
+    </p>
+  </div>
+</div>
+
+<div class="stats">
+  <div class="stat">
+    <div class="num">₹{{ totals.spend|default:0|floatformat:0|intcomma }}</div>
+    <span class="lbl">Total spend</span>
+  </div>
+  <div class="stat">
+    <div class="num">{{ totals.bills }}</div>
+    <span class="lbl">Bills counted</span>
+  </div>
+  <div class="stat">
+    <div class="num">{{ totals.claims }}</div>
+    <span class="lbl">Claims</span>
+  </div>
+  <div class="stat{% if totals.flagged %} is-warn{% endif %}">
+    <div class="num">{{ totals.flagged }}</div>
+    <span class="lbl">Flagged</span>
+  </div>
+</div>
+
+<div class="dash-grid">
+  <div class="card">
+    <div class="card-head">
+      <h2>By department</h2>
+      <span class="hint">Top 8</span>
+    </div>
+    <div class="card-body">
+      <ul class="bars">
+        {% for row in by_department %}
+          <li>
+            <div class="bar-line">
+              <span class="bar-label">{{ row.label }}</span>
+              <span class="bar-value">₹{{ row.total|floatformat:0|intcomma }}</span>
+            </div>
+            <div class="bar-track" aria-hidden="true"><span class="bar-fill" style="width: {{ row.pct }}%"></span></div>
+            <span class="bar-meta">{{ row.bills }} bill{{ row.bills|pluralize }}</span>
+          </li>
+        {% empty %}
+          <li class="bar-empty">No bills with an amount yet.</li>
+        {% endfor %}
+      </ul>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <h2>By employee</h2>
+      <span class="hint">Top 8</span>
+    </div>
+    <div class="card-body">
+      <ul class="bars">
+        {% for row in by_employee %}
+          <li>
+            <div class="bar-line">
+              <span class="bar-label">{{ row.label }}</span>
+              <span class="bar-value">₹{{ row.total|floatformat:0|intcomma }}</span>
+            </div>
+            <div class="bar-track" aria-hidden="true"><span class="bar-fill" style="width: {{ row.pct }}%"></span></div>
+            <span class="bar-meta">{{ row.bills }} bill{{ row.bills|pluralize }}</span>
+          </li>
+        {% empty %}
+          <li class="bar-empty">No bills with an amount yet.</li>
+        {% endfor %}
+      </ul>
+    </div>
+  </div>
+</div>
+
+<div class="dash-grid">
+  <div class="card">
+    <div class="card-head">
+      <h2>By category</h2>
+    </div>
+    <div class="card-body">
+      <ul class="bars">
+        {% for row in by_category %}
+          <li>
+            <div class="bar-line">
+              <span class="bar-label">{{ row.label }}</span>
+              <span class="bar-value">₹{{ row.total|floatformat:0|intcomma }}</span>
+            </div>
+            <div class="bar-track" aria-hidden="true"><span class="bar-fill" style="width: {{ row.pct }}%"></span></div>
+            <span class="bar-meta">{{ row.bills }} bill{{ row.bills|pluralize }}</span>
+          </li>
+        {% empty %}
+          <li class="bar-empty">No bills with an amount yet.</li>
+        {% endfor %}
+      </ul>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <h2>By month</h2>
+      <span class="hint">Last 6</span>
+    </div>
+    <div class="card-body">
+      <ul class="bars">
+        {% for row in by_month %}
+          <li>
+            <div class="bar-line">
+              <span class="bar-label">{{ row.label|date:"M Y" }}</span>
+              <span class="bar-value">₹{{ row.total|floatformat:0|intcomma }}</span>
+            </div>
+            <div class="bar-track" aria-hidden="true"><span class="bar-fill" style="width: {{ row.pct }}%"></span></div>
+            <span class="bar-meta">{{ row.bills }} bill{{ row.bills|pluralize }}</span>
+          </li>
+        {% empty %}
+          <li class="bar-empty">No dated bills yet.</li>
+        {% endfor %}
+      </ul>
+      {% if undated %}
+        <p class="bars-note">
+          ₹{{ undated|floatformat:0|intcomma }} sits on bills with no readable
+          date, so it is in the totals but not in this chart.
+        </p>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-head">
+    <h2>Most flagged claims</h2>
+    <span class="hint">Highest first</span>
+  </div>
+  <div class="table-scroll">
+    <table class="data">
+      <thead>
+        <tr>
+          <th>Claim</th>
+          <th>Employee</th>
+          <th>City</th>
+          <th>Status</th>
+          <th class="num">Bills</th>
+          <th class="num">Flags</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for claim in most_flagged %}
+          <tr>
+            <td class="strong"><a href="{% url 'claim_detail' claim.id %}">C-{{ claim.id }}</a></td>
+            <td>{{ claim.trip.employee.name }}</td>
+            <td>{{ claim.trip.city }}</td>
+            <td><span class="badge badge-{{ claim.status }}">{{ claim.get_status_display }}</span></td>
+            <td class="num">{{ claim.bill_count }}</td>
+            <td class="num">{{ claim.flag_count }}</td>
+          </tr>
+        {% empty %}
+          <tr>
+            <td colspan="6" class="empty">
+              Nothing flagged. <a href="{% url 'claim_list' %}">Check the claims</a>.
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

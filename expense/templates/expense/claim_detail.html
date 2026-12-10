@@ -1,56 +1,156 @@
-<h1>Claim {{ claim.id }}</h1>
+{% extends "base.html" %}
 
-<p>
-  {{ claim.trip.employee.name }} ({{ claim.trip.employee.employee_code }})
-  - {{ claim.trip.source }} to {{ claim.trip.city }}
-  - {{ claim.trip.start_date }} to {{ claim.trip.end_date }}
-</p>
+{% block title %}Claim C-{{ claim.id }}{% endblock %}
 
-<p>Status: {{ claim.get_status_display }}</p>
+{% block content %}
+<a class="backlink" href="{% url 'claim_list' %}">← All claims</a>
 
-<h2>Bills</h2>
-<table border="1">
-  <tr>
-    <th>Date</th><th>Category</th><th>Vendor</th>
-    <th>Amount</th><th>GSTIN</th><th>File</th>
-  </tr>
-  {% for bill in bills %}
-    <tr>
-      <td>{{ bill.bill_date|default:"-" }}</td>
-      <td>{{ bill.get_category_display }}</td>
-      <td>{{ bill.vendor_name|default:"-" }}</td>
-      <td>{{ bill.amount|default:"-" }}</td>
-      <td>{{ bill.gst_number|default:"-" }}</td>
-      <td><a href="{{ bill.file.url }}">view</a></td>
-    </tr>
-  {% empty %}
-    <tr><td colspan="6">No bills yet.</td></tr>
-  {% endfor %}
-</table>
+<div class="claim-head">
+  <div class="top">
+    <div>
+      <h1 class="claim-id">Claim C-{{ claim.id }}</h1>
+      <p class="claim-route">
+        {{ claim.trip.employee.name }}
+        <span class="arrow">→</span>
+        {{ claim.trip.source }} to {{ claim.trip.city }}
+      </p>
+    </div>
+    <span class="badge badge-{{ claim.status }}">{{ claim.get_status_display }}</span>
+  </div>
 
-<h2>Flags</h2>
-<ul>
-  {% for flag in flags %}
-    <li>{{ flag.get_flag_type_display }}: {{ flag.reason }}</li>
-  {% empty %}
-    <li>No flags. All checks passed.</li>
-  {% endfor %}
-</ul>
+  <div class="facts">
+    <div class="fact">
+      <span class="k">Employee</span>
+      <span class="v">{{ claim.trip.employee.name }} · {{ claim.trip.employee.employee_code }}</span>
+    </div>
+    <div class="fact">
+      <span class="k">Grade</span>
+      <span class="v">
+        {{ claim.trip.employee.grade }}
+        {% if claim.trip.employee.level %}· Level {{ claim.trip.employee.level }}{% endif %}
+      </span>
+    </div>
+    <div class="fact">
+      <span class="k">Trip dates</span>
+      <span class="v">{{ claim.trip.start_date|date:"d M" }} – {{ claim.trip.end_date|date:"d M Y" }}</span>
+    </div>
+    <div class="fact">
+      <span class="k">Bills</span>
+      <span class="v">{{ bills|length }}</span>
+    </div>
+  </div>
+</div>
 
-<h2>Settlement</h2>
-<p>Bills total: {{ settlement.0 }}</p>
-<p>Advance: {{ settlement.1 }}</p>
-<p>Balance: {{ settlement.2 }}</p>
+<div class="detail-grid">
+  <div>
+    <div class="card">
+      <div class="card-head">
+        <h2>Findings</h2>
+        <span class="hint">from the policy check</span>
+      </div>
+      <div class="card-body">
+        <ul class="flags">
+          {% for flag in flags %}
+            <li class="flag-{{ flag.flag_type }}">
+              <span class="flag-name">{{ flag.get_flag_type_display }}</span>
+              {% if flag.bill %}
+                <span class="flag-bill">
+                  {{ flag.bill.get_category_display }}{% if flag.bill.bill_date %} · {{ flag.bill.bill_date|date:"d M Y" }}{% endif %}{% if flag.bill.vendor_name %} · {{ flag.bill.vendor_name }}{% endif %}
+                </span>
+              {% endif %}
+              {{ flag.reason }}
+            </li>
+          {% empty %}
+            <li class="is-clear">No flags. Every bill is within policy for this level and city tier.</li>
+          {% endfor %}
+        </ul>
+      </div>
+    </div>
 
-<p><a href="{% url 'claim_list' %}">Back to claims</a></p>
+    <div class="card">
+      <div class="card-head">
+        <h2>Bills</h2>
+        <span class="hint">{{ bills|length }} attached</span>
+      </div>
+      <div class="table-scroll">
+        <table class="data">
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Category</th>
+              <th>Vendor</th>
+              <th class="num">Amount</th>
+              <th>GSTIN</th>
+              <th>File</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for bill in bills %}
+              <tr>
+                <td class="nowrap">{{ bill.bill_date|date:"d M Y"|default:"—" }}</td>
+                <td>{{ bill.get_category_display }}{% if bill.no_receipt_needed %} <span class="tag-small">no receipt</span>{% endif %}</td>
+                <td>{{ bill.vendor_name|default:"—" }}</td>
+                <td class="num">
+                  {% if bill.amount %}
+                    ₹{{ bill.amount }}
+                    {% if bill.tax_amount %}<span class="amount-note">incl. ₹{{ bill.tax_amount }} GST</span>{% endif %}
+                  {% else %}—{% endif %}
+                </td>
+                <td>{{ bill.gst_number|default:"—" }}</td>
+                <td class="nowrap">
+                  {% if bill.file %}<a href="{{ bill.file.url }}">View</a> · {% endif %}<a href="{% url 'bill_edit' bill.id %}">Edit</a>
+                </td>
+              </tr>
+            {% empty %}
+              <tr>
+                <td colspan="6" class="empty">No bills attached to this claim yet.</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
 
-<h2>HR review</h2>
-<form method="post" action="{% url 'review_claim' claim.id %}">
-  {% csrf_token %}
-  <p>
-    <textarea name="hr_comment" rows="3" cols="60">{{ claim.hr_comment }}</textarea>
-  </p>
-  <button type="submit" name="status" value="approved">Approve</button>
-  <button type="submit" name="status" value="rejected">Reject</button>
-  <button type="submit" name="status" value="query">Send query</button>
-</form>
+  <aside>
+    <div class="card decision">
+      <div class="card-head">
+        <h2>Decision</h2>
+      </div>
+      <div class="card-body">
+        <form class="form" method="post" action="{% url 'review_claim' claim.id %}">
+          {% csrf_token %}
+          <label for="hr_comment">Comment to the employee</label>
+          <textarea id="hr_comment" name="hr_comment" rows="3"
+                    placeholder="Optional. Sent with a query or rejection.">{{ claim.hr_comment }}</textarea>
+          <div class="actions">
+            <button type="submit" name="status" value="approved" class="btn btn-approve btn-block">Approve</button>
+            <button type="submit" name="status" value="query" class="btn btn-query btn-block">Send query</button>
+            <button type="submit" name="status" value="rejected" class="btn btn-reject btn-block">Reject</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Settlement</h2>
+      </div>
+      <div class="settlement">
+        <div class="row">
+          <span class="k">Bills total</span>
+          <span class="v">₹{{ settlement.0 }}</span>
+        </div>
+        <div class="row">
+          <span class="k">Advance paid</span>
+          <span class="v">₹{{ settlement.1 }}</span>
+        </div>
+        <div class="row is-total">
+          <span class="k">Balance</span>
+          <span class="v">₹{{ settlement.2 }}</span>
+        </div>
+      </div>
+    </div>
+  </aside>
+</div>
+{% endblock %}
