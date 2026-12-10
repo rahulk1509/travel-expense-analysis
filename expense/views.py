@@ -177,17 +177,19 @@ def claim_detail(request, claim_id):
         "flags": claim.flag_set.all(),          # all flags of this claim
         "settlement": claim_settlement(claim),
     })
+
+
 def review_claim(request, claim_id):
     claim = get_object_or_404(Claim, pk=claim_id)
 
     if request.method == "POST":
-            new_status = request.POST.get("status")
-            # Accept only the values the model knows about
-            if new_status in Claim.Status:
-                claim.status = new_status
-                claim.hr_comment = request.POST.get("hr_comment", "").strip()
-                claim.save()
-            return redirect("claim_detail", claim_id=claim.id)
-    
+        new_status = request.POST.get("status")
+        # Accept only the values the model knows about
+        if new_status in Claim.Status:
+            claim.status = new_status
+            claim.hr_comment = request.POST.get("hr_comment", "").strip()
+            claim.save()
+        return redirect("claim_detail", claim_id=claim.id)
+
     return redirect("claim_detail", claim_id=claim.id)
     
