@@ -8,6 +8,11 @@ from PIL import Image
 # Where the Tesseract program is installed
 pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 
+# Format of an Indian GSTIN:
+# 2 digit state code, 5 letters (the PAN), 4 digits, 1 letter,
+# 1 alphanumeric, the letter Z, 1 alphanumeric. 15 characters in total.
+GSTIN_RE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
+
 CATEGORY_KEYWORDS = {
     "hotel": ["room", "check-in", "tariff", "lodging"],
     "food": ["restaurant", "meal", "dine", "menu"],
@@ -17,32 +22,53 @@ CATEGORY_KEYWORDS = {
 
 # A number that looks like money: 7,840.00 or 450 (not 6% and not 00168397-H)
 MONEY_RE = r"(?<![\w-])(\d[\d,]*(?:\.\d{1,2})?)(?![\w%])"
+# The same, but requiring paise. Used when picking a value with no label to
+# help: phone numbers, PIN codes and PNRs never carry a decimal point.
+PAISE_RE = re.compile(r"(?<![\w-])(\d[\d,]*\.\d{2})(?![\d])")
+
+# OCR writes a decimal point as a comma or leaves a space after it: "20. 00",
+# "90,00". Fixing that before matching turns those into real amounts, without
+# touching genuine thousands separators like 1,046.00.
+DECIMAL_FIX_RE = re.compile(r"(?<=\d)\s*[.,]\s*(?=\d{2}(?!\d))")
 
 # Words that mark the final amount the customer pays
 STRONG_TOTAL_RE = re.compile(
     r"\b(?:nett?\s+total|net\s+total|grand\s+total|total\s+payable"
-    r"|amount\s+payable|total\s+inclusive[^\n]*|total\s+incl\.?[^\n]*"
-    r"|total\s+with\s+gst[^\n]*)\b",
+    r"|amount\s+payable|total\s+receivable|amount\s+receivable"
+    r"|bill\s+total|total\s+fare|total\s+inclusive[^\n]*"
+    r"|total\s+incl\.?[^\n]*|total\s+with\s+gst[^\n]*)\b",
     re.IGNORECASE,
 )
 TOTAL_RE = re.compile(r"\btotal\b", re.IGNORECASE)
-# "SUB TOTAL", "TOTAL GST", "TOTAL QUANTITY" are not the final amount
+# "SUB TOTAL", "TOTAL GST", "TOTAL QUANTITY" are not the final amount. Nor is
+# "Total Refundable": on a hotel statement the refund is not the room charge.
 IGNORE_TOTAL_RE = re.compile(
     r"\b(?:sub[\s-]?total|tax\s+total|total\s+"
-    r"(?:quantity|items?|saving|savings|gst|discount|qty))\b",
+    r"(?:quantity|items?|saving|savings|gst|discount|qty|q|refundable))\b"
+    r"|\brefundable\b",
     re.IGNORECASE,
 )
 SUBTOTAL_RE = re.compile(r"\bsub[\s-]?total\b", re.IGNORECASE)
 
-# A date after the word "Date" (also "BIZDATE"), day first
-DATE_LABEL_RE = re.compile(
-    r"\b(?:biz\s*)?date\b\D*?(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})", re.IGNORECASE
+# A date after the word "Date" (also "BIZDATE"), day first. The middle part is
+# a month number or a month name, and the separators may be - / . or a space,
+# so "04-Nov-2026", "04/Nov/2026" and "04 NOV 2026" all match.
+DATE_TOKEN = (
+    r"\d{1,2}[-/.\s](?:\d{1,2}|[A-Za-z]{3,9})[-/.\s]\d{2,4}"
 )
-NUM_DATE_RE = re.compile(r"\b(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})\b")
-WORD_DATE_RE = re.compile(r"\b(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})\b")
+DATE_LABEL_RE = re.compile(
+    rf"\b(?:biz\s*)?date\b\D*?({DATE_TOKEN})", re.IGNORECASE
+)
+NUM_DATE_RE = re.compile(rf"\b({DATE_TOKEN})\b")
 # Check-in / check-out dates are not the bill date
 SKIP_DATE_LINE_RE = re.compile(r"check[\s-]?(?:in|out)", re.IGNORECASE)
-DATE_FORMATS = ["%d-%m-%Y", "%d-%m-%y", "%d %b %Y", "%d %B %Y"]
+DATE_FORMATS = [
+    "%d-%m-%Y", "%d-%m-%y",
+    "%d-%b-%Y", "%d-%b-%y",
+    "%d-%B-%Y",
+    "%d %b %Y", "%d %B %Y",
+    "%Y-%m-%d",
+]
 
 def read_bill(image_path):
     # Open the image given by the caller and return the text Tesseract reads
@@ -50,11 +76,66 @@ def read_bill(image_path):
     return pytesseract.image_to_string(image)
 
 
+def _normalise_gst(value):
+    """Turn an OCR reading of a GSTIN into the 15-character form, or None.
+
+    Tesseract confuses letters and digits in fixed positions: O for 0, I or L
+    for 1, S for 5, B for 8, Z for 2. A GSTIN has a known shape, so each
+    position can be corrected before the strict format check.
+    """
+    digits = str.maketrans({"O": "0", "Q": "0", "I": "1", "L": "1",
+                            "S": "5", "B": "8", "Z": "2", "G": "6"})
+    letters = str.maketrans({"0": "O", "1": "I", "5": "S", "8": "B",
+                             "2": "Z", "6": "G"})
+
+    cleaned = re.sub(r"[^A-Za-z0-9]", "", value).upper()
+    if len(cleaned) != 15:
+        return None
+
+    chars = list(cleaned)
+    for i in (0, 1, 7, 8, 9, 10, 12):  # positions that must be digits
+        chars[i] = chars[i].translate(digits)
+    for i in (2, 3, 4, 5, 6, 11):  # positions that must be letters
+        chars[i] = chars[i].translate(letters)
+    chars[13] = "Z"  # the GSTIN always carries Z here
+    fixed = "".join(chars)
+
+    return fixed if GSTIN_RE.match(fixed) else None
+
+
+# 15 alphanumeric characters, allowing the spaces and slashes the printer puts
+# inside them ("33AAACM6041L1 ZL", "33ACBFA25/5R12Z3").
+GSTIN_RUN_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:[A-Za-z0-9][ /\\|\-]{0,2}){14}[A-Za-z0-9]"
+    r"(?![A-Za-z0-9])"
+)
+
+# A GSTIN is normally printed beside a label. The same bill often carries the
+# employee's company GSTIN as well, so a labelled one is preferred, and among
+# those the last is used: suppliers print their own after the customer block.
+GST_LABEL_RE = re.compile(r"\bgst(?:in)?\b|\bgst\s*no\.?", re.IGNORECASE)
+
+
 def find_gst(text):
-    # 15 characters: 2 digits, 5 letters, 4 digits, letter, digit/letter, Z, digit/letter
-    match = re.search(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b", text)
-    if match:
-        return match.group()
+    # Collect every candidate, remembering whether a GST label was nearby
+    labelled = []
+    for line_no, line in enumerate(text.splitlines()):
+        for match in GSTIN_RUN_RE.finditer(line):
+            fixed = _normalise_gst(match.group())
+            if not fixed:
+                continue
+            near_label = bool(GST_LABEL_RE.search(line))
+            if not near_label and line_no:
+                near_label = bool(
+                    GST_LABEL_RE.search(text.splitlines()[line_no - 1])
+                )
+            labelled.append((near_label, fixed))
+
+    for near_label, fixed in reversed(labelled):
+        if near_label:
+            return fixed
+    if labelled:
+        return labelled[0][1]
     return None  # not found: field stays empty for manual entry
 
 
@@ -67,19 +148,53 @@ def _to_decimal(number):
 
 
 def _value_near(lines, index):
-    # The amount sits on the label line or on one of the next few lines
-    for offset in range(4):
-        if index + offset >= len(lines):
-            break
-        match = re.search(MONEY_RE, lines[index + offset])
-        if match:
-            return _to_decimal(match.group(1))
+    # The amount can sit on the label line, or on a line containing only the
+    # amount just above or below it (two-column receipts print it that way).
+    same = PAISE_RE.search(lines[index]) or re.search(MONEY_RE, lines[index])
+    if same:
+        value = _to_decimal(same.group(1))
+        # A lone 0 beside "Total" is a column that was left empty, not a bill
+        if value and value > 0:
+            return value
+
+    for step in (1, -1):
+        for offset in range(1, 5):
+            j = index + step * offset
+            if not (0 <= j < len(lines)):
+                break
+            # A line that is only an amount, allowing a currency symbol before it
+            only_money = re.match(r"^\W*(\d[\d,]*\.\d{2})\s*$", lines[j])
+            if only_money:
+                return _to_decimal(only_money.group(1))
     return None
 
 
+def _largest_paise(lines):
+    """Largest amount that carries paise, used when no total is labelled.
+
+    Requiring a decimal point is what keeps PNRs, phone numbers and PIN codes
+    out: none of those are written with paise.
+    """
+    best = None
+    for line in lines:
+        if "%" in line:  # a tax rate, not an amount
+            continue
+        if re.search(r"\b(?:cgst|sgst|igst|gst|tax)\b", line, re.IGNORECASE):
+            continue  # a tax figure is part of the bill, not the bill
+        for match in PAISE_RE.finditer(line):
+            value = _to_decimal(match.group(1))
+            # A single paise figure alone is a tax line, not a bill
+            if value is not None and value >= 1 and (best is None or value > best):
+                best = value
+    return best
+
+
 def find_amount(text):
-    # Remove "RM" and tax rates like "6%" so they cannot be read as money
+    # Remove "RM" so it cannot be read as money, and repair decimal points that
+    # OCR wrote as a comma or split with a space
     clean = re.sub(r"\bRM\s*", " ", text)
+    clean = DECIMAL_FIX_RE.sub(".", clean)
+    # Remove tax rates like "6%" but keep the rest of the line ("total 1,046.00")
     clean = re.sub(r"\d+\s*%", " ", clean)
     lines = [line.strip() for line in clean.splitlines()]
 
@@ -103,10 +218,17 @@ def find_amount(text):
         return max(weak)
     if subs:
         return max(subs)
-    return None  # not found: field stays empty for manual entry
+    # No word marks the total: some receipts print just the amount, or OCR
+    # lost the label. The largest paise figure is the best remaining guess.
+    return _largest_paise(lines)
 
 
 def _parse_date(value):
+    # Normalise separators: "04/Nov/2026" and "04 Nov 2026" both become
+    # "04-Nov-2026", which is the form datetime.strptime expects
+    value = re.sub(r"[/.]", "-", value.strip())
+    value = re.sub(r"\s+", "-", value)
+
     # Try day-first formats with 2 or 4 digit years, and "04 JUN 2018"
     for fmt in DATE_FORMATS:
         try:
@@ -124,18 +246,17 @@ def find_date(text):
     for line in lines:
         match = DATE_LABEL_RE.search(line)
         if match:
-            found = _parse_date(match.group(1).replace("/", "-").replace(".", "-"))
+            found = _parse_date(match.group(1))
             if found:
                 return found
 
-    # 2. any date in the text, e.g. 12/03/18 or 04 JUN 2018
+    # 2. any date in the text, e.g. 12/03/18 or 04-Nov-2026
     for line in lines:
-        for pattern in (NUM_DATE_RE, WORD_DATE_RE):
-            match = pattern.search(line)
-            if match:
-                found = _parse_date(match.group(1).replace("/", "-").replace(".", "-"))
-                if found:
-                    return found
+        match = NUM_DATE_RE.search(line)
+        if match:
+            found = _parse_date(match.group(1))
+            if found:
+                return found
     return None  # not found: field stays empty for manual entry
 
 def guess_category(text):

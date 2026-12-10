@@ -312,6 +312,64 @@ class OcrExtractionTests(TestCase):
     def test_date_word_month(self):
         self.assertEqual(find_date("04 JUN 2018 18:28"), datetime.date(2018, 6, 4))
 
+    # Proves a hyphenated month name is accepted, as Indian Railways prints it
+    def test_date_hyphen_month(self):
+        self.assertEqual(
+            find_date("Start Date* 04-Nov-2026"), datetime.date(2026, 11, 4)
+        )
+
+    # Proves mixed separators around a month name are accepted
+    def test_date_slash_month(self):
+        self.assertEqual(
+            find_date("DATE :04/Nov/2026 TIME:14:27:30"),
+            datetime.date(2026, 11, 4),
+        )
+
+    # Proves a receipt with no total label still yields its amount
+    def test_amount_without_a_total_label(self):
+        self.assertEqual(find_amount("GST CASH\nRs.990.00"), Decimal("990.00"))
+
+    # Proves a decimal point read as a comma is repaired
+    def test_amount_comma_decimal(self):
+        self.assertEqual(find_amount("GST CASH\n20,00"), Decimal("20.00"))
+
+    # Proves a decimal point split by a space is repaired
+    def test_amount_spaced_decimal(self):
+        self.assertEqual(find_amount("Total\n20. 00"), Decimal("20.00"))
+
+    # Proves "Total Refundable" is not used as the bill amount: the room
+    # charge is the subtotal, the refundable figure is money going back
+    def test_amount_ignores_total_refundable(self):
+        text = "Subtotal 8741.00\nAdvance -11465.00\nTotal Refundable 2724.00"
+        self.assertEqual(find_amount(text), Decimal("8741.00"))
+
+    # Proves "Total Receivable" is recognised as a final amount
+    def test_amount_total_receivable(self):
+        self.assertEqual(
+            find_amount("Subtotal 2536.00\nTotal Receivable\n2536.00"),
+            Decimal("2536.00"),
+        )
+
+    # Proves O/I/S/Z confusions are corrected inside a GSTIN
+    def test_gst_letter_digit_confusion(self):
+        self.assertEqual(find_gst("GSTIN: O7AAAGMO2B9C12L"), "07AAAGM0289C1ZL")
+
+    # Proves a GSTIN printed with a space inside it is still read
+    def test_gst_with_space(self):
+        self.assertEqual(find_gst("GST: 33AAACM6041L1 ZL"), "33AAACM6041L1ZL")
+
+    # Proves the supplier's GSTIN is preferred over the customer's when a bill
+    # prints both, which hotel invoices do
+    def test_gst_prefers_the_supplier(self):
+        text = (
+            "Bill To\n"
+            "LEAP GREEN ENERGY PVT LTD\n"
+            "GST No: 33AAHCD6972G1ZI\n"
+            "...\n"
+            "GST : 33AAACM6041L1ZL\n"
+        )
+        self.assertEqual(find_gst(text), "33AAACM6041L1ZL")
+
 
 @override_settings(MEDIA_ROOT=TEMP_MEDIA)
 class ClaimCheckTests(TestCase):

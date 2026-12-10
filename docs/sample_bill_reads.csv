@@ -1,15 +1,15 @@
-file,ocr_date,ocr_amount,ocr_vendor,ocr_gst,ocr_category,true_date,true_amount,true_vendor,true_gst
-WhatsApp Image 2026-12-10 at 10.21.50 AM (1).jpeg,,,,,,,,,
-WhatsApp Image 2026-12-10 at 10.21.50 AM (2).jpeg,,,,,,,,,
-WhatsApp Image 2026-12-10 at 10.21.50 AM (3).jpeg,,,,,,,,,
-WhatsApp Image 2026-12-10 at 10.21.50 AM (4).jpeg,2026-11-05,1046.00,"sy,",,travel,,,,
-WhatsApp Image 2026-12-10 at 10.21.50 AM (5).jpeg,2026-11-01,,MESS*,,,,,,
-WhatsApp Image 2026-12-10 at 10.21.50 AM (6).jpeg,2026-11-03,1166.00,Kong aS \ of,,food,,,,
-WhatsApp Image 2026-12-10 at 10.21.50 AM (7).jpeg,2026-11-03,,"~ AQUAFINA iL l 20,00",22ARAFK9143K1Z8,,,,,
-WhatsApp Image 2026-12-10 at 10.21.50 AM.jpeg,2026-11-04,299,a,,hotel,,,,
-WhatsApp Image 2026-12-10 at 10.21.51 AM (1).jpeg,,,Booked from,,travel,,,,
-WhatsApp Image 2026-12-10 at 10.21.51 AM (2).jpeg,,14,eK way ARAWAAA AAP,,,,,,
-WhatsApp Image 2026-12-10 at 10.21.51 AM (3).jpeg,2026-11-01,,MADRAS HOTEL /[sHok-A PRIVATE LTD.,33AAHCD6972G1ZI,hotel,,,,
-WhatsApp Image 2026-12-10 at 10.21.51 AM (4).jpeg,,,Sal ee,,,,,,
-WhatsApp Image 2026-12-10 at 10.21.51 AM.jpeg,,,em,,,,,,
-WhatsApp Image 2026-12-10 at 10.21.52 AM.jpeg,,,BURMA KADAL,33ABAPV3475F1Z0,,,,,
+file,kind,ocr_date,ocr_amount,ocr_vendor,ocr_gst,ocr_category,true_date,true_amount,true_vendor,true_gst
+WhatsApp Image 2026-12-10 at 10.21.50 AM (1).jpeg,handwritten,,,,,,2026-11-05,50,Coffee & vada,
+WhatsApp Image 2026-12-10 at 10.21.50 AM (2).jpeg,handwritten,,,,,,2026-11-05,140,Water bottle & juices,
+WhatsApp Image 2026-12-10 at 10.21.50 AM (3).jpeg,handwritten,,,,,,2026-11-05,160,Juices & ice cream,
+WhatsApp Image 2026-12-10 at 10.21.50 AM (4).jpeg,printed,2026-11-05,1046.00,"sy,",,travel,2026-11-05,1046.00,Appathaa Samayall,33ACBFA2575R1Z3
+WhatsApp Image 2026-12-10 at 10.21.50 AM (5).jpeg,printed,2026-11-01,990.00,MESS*,33AFWPP6776P2Z4,,2026-11-01,990.00,Selvi Mess,33AFWPP6776P2Z4
+WhatsApp Image 2026-12-10 at 10.21.50 AM (6).jpeg,printed,2026-11-03,1166.00,Kong aS \ of,,food,2026-11-03,1166.00,Kongu Mess,33AAJFK6348L1ZY
+WhatsApp Image 2026-12-10 at 10.21.50 AM (7).jpeg,printed,2026-11-03,20.00,"~ AQUAFINA iL l 20,00",22ARAFK9143K1Z8,,2026-11-03,20.00,Kongu Fresh Mart,33ABAFK9143K1Z8
+WhatsApp Image 2026-12-10 at 10.21.50 AM.jpeg,printed,2026-11-04,2536.00,a,33AAACM6041L1ZL,hotel,2026-11-04,2536.00,Hotel Ashoka,33AAACM6041L1ZL
+WhatsApp Image 2026-12-10 at 10.21.51 AM (1).jpeg,printed,2026-11-04,1569.05,Booked from,07AAAGM0289C1ZL,travel,2026-11-04,1569.05,IRCTC,07AAAGM0289C1ZL
+WhatsApp Image 2026-12-10 at 10.21.51 AM (2).jpeg,printed,,90.00,eK way ARAWAAA AAP,,,2026-11-03,20.00,Kongu Fresh Mart,33ABAFK9143K1Z8
+WhatsApp Image 2026-12-10 at 10.21.51 AM (3).jpeg,printed,2026-11-01,8741.00,MADRAS HOTEL /[sHok-A PRIVATE LTD.,33AAACM6041L1ZL,hotel,2026-11-04,8741.00,Madras Hotel,33AAACM6041L1ZL
+WhatsApp Image 2026-12-10 at 10.21.51 AM (4).jpeg,printed,,110.00,Sal ee,,,2026-11-04,110.00,Hotel Archana,
+WhatsApp Image 2026-12-10 at 10.21.51 AM.jpeg,handwritten,,,em,,,2026-11-04,100,"Auto fare, Hotel Ashoka to Egmore",
+WhatsApp Image 2026-12-10 at 10.21.52 AM.jpeg,printed,2026-11-04,745.00,BURMA KADAL,33ABAPV3475F1Z0,,2026-11-04,824.00,Burma Kadai,33ABAPV3475F1Z0

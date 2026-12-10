@@ -1,13 +1,7 @@
-import re
-
 from django import forms
 
 from .models import Bill
-
-# Format of an Indian GSTIN:
-# 2 digit state code, 5 letters (the PAN), 4 digits, 1 letter,
-# 1 alphanumeric, the letter Z, 1 alphanumeric. 15 characters in total.
-GSTIN_RE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
+from .ocr import GSTIN_RE
 
 
 class BillForm(forms.ModelForm):

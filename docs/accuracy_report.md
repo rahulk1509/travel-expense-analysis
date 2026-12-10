@@ -16,12 +16,13 @@ before and after improving the rules.
 - SROIE receipts are **Malaysian retail receipts**, not Indian hotel bills.
 - Each receipt has a ground-truth row (company, date, total) in
   `ground_truth.csv`, so every extracted value can be checked automatically.
-- The 25 real Indian GST invoices available locally have **no ground truth**, so
-  they are not scored in this report.
+- A second, smaller sample of **14 real bills** from the mentor is measured
+  separately in section 8. Ten are printed; four are handwritten notes.
 
-Why this sample: it is the only labelled set available. It tests the extraction
-pipeline (OCR, date, amount, vendor), which is the same code that will run on
-Indian hotel bills. It cannot prove accuracy on Indian hotel bills.
+Why this sample: it is the only fully labelled public set available. It tests
+the extraction pipeline (OCR, date, amount, vendor), which is the same code that
+runs on Indian hotel bills. Section 8 is the sample that reflects the real use
+case.
 
 ## 3. Method
 
@@ -124,24 +125,118 @@ These are OCR quality problems. They are not fixed by changing the rules.
 
 ## 7. Limitations
 
-- The sample is **Malaysian retail receipts**, not Indian hotel bills. Accuracy
-  on the real use case is **not measured yet**.
+- The SROIE sample is **Malaysian retail receipts**, not Indian hotel bills. It
+  measures the rule engine, not the real use case; section 8 covers Indian bills.
 - Only 30 receipts, so each mistake is worth 3.3 percentage points.
-- The 25 Indian GST invoices on hand have no ground truth and are therefore
-  excluded. They are also B2B supplier invoices, not hotel bills.
-- GSTIN accuracy is **not** measured here: SROIE receipts carry Malaysian GST
-  numbers, not 15-character Indian GSTINs.
+- GSTIN accuracy is **not** measurable on SROIE: those receipts carry Malaysian
+  GST numbers, not 15-character Indian GSTINs.
 - Vendor matching is exact after lowercasing, so `AEON CO. (M) BHD (126926-H)`
   counts as wrong against `AEON CO. (M) BHD` even though the shop is right.
+- The real-bill sample in section 8 is 10 printed bills with one annotator. A
+  single mistake is worth 10 percentage points, so the percentage is indicative,
+  not statistically strong.
 
-## 8. Next steps
+## 8. Real bills from the mentor (10 printed, 4 handwritten)
 
-1. Get 10-15 real Indian hotel bills from HR and label date, amount, vendor and
-   GSTIN by hand.
-2. Run the same script on them and add a third results table. This is the number
-   that matters for the project.
-3. Try one OCR improvement on the decimal-point problem (for example, a higher
-   `--psm` setting or a binarisation step with OpenCV) and record the before and
-   after scores.
-4. Leave vendor extraction as a suggestion that the employee can correct in the
-   form, instead of claiming it is accurate.
+**Measured 10 December 2026** on the 14 bills supplied for the internship. The
+ground truth was filled in by reading each bill by eye and is stored next to the
+OCR values in `docs/sample_bill_reads.csv`.
+
+Two runs are compared. "Before" is the extractor as it stood on 4 December;
+"after" is the same extractor with the four fixes below. Handwritten bills are
+excluded from the percentage: Tesseract is a printed-text engine, so no rule
+change can read them (section 8.3).
+
+| Field | Before | After | Notes |
+|-------|--------|-------|-------|
+| Date | 5/10 (50%) | **7/10 (70%)** | `04-Nov-2026` was not in the date formats |
+| Amount | 2/10 (20%) | **8/10 (80%)** | label variants and unlabelled totals |
+| GSTIN | 1/9 (11%) | **5/9 (56%)** | character confusion, supplier vs customer |
+| Vendor | 0/10 (0%) | 0/10 (0%) | not changed; first line is often letterhead noise |
+
+The GSTIN column has 9 instead of 10 because one printed bill (Hotel Archana)
+carries no GSTIN at all.
+
+### 8.1 The four fixes
+
+1. **Hyphenated month dates.** `%d %b %Y` accepted `04 JUN 2018` but not
+   `04-Nov-2026`, which is how Indian Railways prints its ticket date. Month
+   names are now accepted with a hyphen, a slash or a space between the parts.
+2. **Amount label variants.** `TOTAL RECEIVABLE` (hotel statements),
+   `TOTAL FARE` (rail tickets) and `BILL TOTAL` are now treated as final
+   amounts. `TOTAL REFUNDABLE` is explicitly ignored: on a hotel statement the
+   refund is money going back, not the room charge.
+3. **Unlabelled amounts.** When no word marks the total, the largest amount
+   carrying paise is used. Requiring paise is what keeps phone numbers, PIN
+   codes and PNRs out of the result.
+4. **Decimal repair.** OCR writes `20.00` as `20,00` or `20. 00`. Both are
+   repaired before matching, which alone fixed three bills.
+
+### 8.2 GSTIN: supplier versus customer
+
+Hotel invoices print the guest's company GSTIN in the "Bill To" block as well
+as the hotel's own GSTIN. The old rule returned the first valid number, so
+Madras Hotel was stored with **Leap Green's own GSTIN** (`33AAHCD6972G1ZI`)
+instead of the hotel's (`33AAACM6041L1ZL`). That would have poisoned the
+duplicate check, which compares GSTINs.
+
+The rule now prefers a number that sits beside a `GSTIN` / `GST No.` label and
+takes the last such number: suppliers print their own after the customer block.
+Fixed-position character confusion (`O`/`0`, `I`/`1`, `S`/`5`, `B`/`8`,
+`Z`/`2`) is corrected before the 15-character format check.
+
+### 8.3 Handwritten bills are out of scope by policy
+
+Four of the fourteen bills are handwritten slips: coffee and vada (₹50), water
+and juices (₹140), juices and ice cream (₹160), and an auto fare (₹100). All
+four returned no text, because Tesseract does not read handwriting.
+
+The travel policy covers this case: *"Small charges like auto fare, tips and
+porter charges do not need receipts."* These are entered manually, with the
+`no_receipt_needed` option so the claim is not flagged "unclear". OCR is not
+the right tool, and the policy says a receipt is not required.
+
+### 8.4 Remaining printed-bill failures
+
+| Bill | Field | What happened |
+|------|-------|---------------|
+| Kongu Fresh Mart (second) | date, amount | The date row and `GRAND TOTAL` line were both destroyed by glare; OCR read `20.00` as `90,00`, so the fallback picked 90.00 |
+| Madras Hotel | date | The `Date` line was unreadable; the fallback found the check-in date `01/11/2026` first |
+| Hotel Archana | date | The date line was not detected at all |
+| Kongu Mess | GSTIN | Only 14 of the 15 characters were detected |
+| Appathaa | GSTIN | A slash was read where `7` should be, and `7` where `5` should be |
+| Kongu Fresh Mart (both) | GSTIN | The state code was read as `22` instead of `33` |
+
+All six are image-quality problems (glare, skew, low contrast, thermal paper),
+not rule problems. The next step is preprocessing before OCR, not more regex.
+
+### 8.5 Vendor: 0/10 exact, and why it is still usable
+
+The vendor is the first non-empty line, which on these bills is a stray line of
+the letterhead: `MESS*` for Selvi Mess, `Booked from` for the IRCTC ticket.
+Requiring an exact match therefore scores zero. In the form the vendor is a
+suggestion the employee can correct, not an automatic decision; the first line
+is a reasonable prompt even when it is not the full name.
+
+## 9. Limitations and next steps
+
+Done since the first draft:
+
+- Real Indian bills were obtained and labelled (section 8).
+- The date, amount and GSTIN rules were improved, and each change is measured
+  before and after.
+- Handwritten small charges were handled the way the policy handles them:
+  manual entry, no receipt flag.
+
+Still open:
+
+1. **Preprocessing before OCR.** Upscale, grayscale, autocontrast and one
+   `--psm` setting, measured on the same ten printed bills. Section 8.4 lists
+   six failures that are image quality, not rules; this is where they are won.
+2. **More printed bills.** Ten is enough to guide work, not enough to quote a
+   confident percentage. Twenty or thirty would be better.
+3. **Vendor extraction.** Leave it as a suggestion the employee corrects, or
+   replace the first-line rule with a line-scoring rule and measure it.
+4. **Handwriting**, only if the mentor asks for it: Azure Document Intelligence
+   `prebuilt-read`, measured against ₹50 / ₹140 / ₹160 / ₹100. It sends bill
+   images to a cloud service, which is a data-handling decision for HR.
