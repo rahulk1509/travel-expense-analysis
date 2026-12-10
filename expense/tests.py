@@ -1,5 +1,6 @@
 # expense/tests.py
 import datetime
+import os
 import shutil
 import tempfile
 from decimal import Decimal
@@ -8,7 +9,7 @@ from unittest.mock import patch
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
 from django.db.models import ProtectedError
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
 from .checks import check_claim, claim_settlement, sync_claim_status
@@ -20,6 +21,7 @@ from .ocr import (
     find_gst,
     guess_category,
     guess_vendor,
+    read_bill,
 )
 
 # Uploaded files go to a throwaway folder, not your real media folder
@@ -354,6 +356,20 @@ class OcrExtractionTests(TestCase):
     def test_gst_letter_digit_confusion(self):
         self.assertEqual(find_gst("GSTIN: O7AAAGMO2B9C12L"), "07AAAGM0289C1ZL")
 
+    # Proves a handwritten slip with a bare number is still read
+    def test_amount_bare_number_on_a_slip(self):
+        self.assertEqual(
+            find_amount("05/11/20\n50\nCoffee\nvada"), Decimal("50")
+        )
+
+    # Proves a phone number in text is not mistaken for a bare amount
+    def test_amount_ignores_phone_number(self):
+        self.assertIsNone(find_amount("Call 9842993077 for orders"))
+
+    # Proves "Rs. 110" with no label and no paise is read
+    def test_amount_rupees_prefix_without_paise(self):
+        self.assertEqual(find_amount("Rs. 110"), Decimal("110"))
+
     # Proves a GSTIN printed with a space inside it is still read
     def test_gst_with_space(self):
         self.assertEqual(find_gst("GST: 33AAACM6041L1 ZL"), "33AAACM6041L1ZL")
@@ -369,6 +385,31 @@ class OcrExtractionTests(TestCase):
             "GST : 33AAACM6041L1ZL\n"
         )
         self.assertEqual(find_gst(text), "33AAACM6041L1ZL")
+
+
+class OcrProviderTests(SimpleTestCase):
+    """Choosing the engine: the env switch, and Tesseract as the safety net."""
+
+    @patch.dict(os.environ, {"OCR_PROVIDER": "paddle"})
+    @patch("expense.ocr_paddle.read_text", return_value="PADDLE TEXT")
+    def test_paddle_is_used_when_selected(self, mock_read):
+        self.assertEqual(read_bill("bill.jpg"), "PADDLE TEXT")
+        mock_read.assert_called_once_with("bill.jpg")
+
+    @patch.dict(os.environ, {"OCR_PROVIDER": "paddle"})
+    @patch("expense.ocr_paddle.read_text", side_effect=RuntimeError("no models"))
+    @patch("expense.ocr.pytesseract.image_to_string", return_value="TESS TEXT")
+    @patch("expense.ocr.Image.open")
+    def test_paddle_failure_falls_back_to_tesseract(
+        self, mock_open, mock_tess, mock_read
+    ):
+        self.assertEqual(read_bill("bill.jpg"), "TESS TEXT")
+
+    @patch("expense.ocr.pytesseract.image_to_string", return_value="TESS TEXT")
+    @patch("expense.ocr.Image.open")
+    def test_tesseract_is_the_default(self, mock_open, mock_tess):
+        os.environ.pop("OCR_PROVIDER", None)
+        self.assertEqual(read_bill("bill.jpg"), "TESS TEXT")
 
 
 @override_settings(MEDIA_ROOT=TEMP_MEDIA)

@@ -1,3 +1,5 @@
+import logging
+import os
 import re
 from datetime import datetime
 from decimal import Decimal
@@ -7,6 +9,15 @@ from PIL import Image
 
 # Where the Tesseract program is installed
 pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+
+logger = logging.getLogger(__name__)
+
+# Which OCR engine reads the image. Both engines return plain text, so every
+# rule below works the same either way. PaddleOCR is chosen with
+# OCR_PROVIDER=paddle; Tesseract stays the default because it needs no
+# download, and it is the engine the accuracy report measures first.
+def provider():
+    return os.environ.get("OCR_PROVIDER", "tesseract").strip().lower()
 
 # Format of an Indian GSTIN:
 # 2 digit state code, 5 letters (the PAN), 4 digits, 1 letter,
@@ -71,6 +82,16 @@ DATE_FORMATS = [
 ]
 
 def read_bill(image_path):
+    # PaddleOCR when asked for, with Tesseract as the safety net: a missing
+    # engine must not stop an upload, it should just read less.
+    if provider() == "paddle":
+        try:
+            from .ocr_paddle import read_text
+
+            return read_text(image_path)
+        except Exception as exc:
+            logger.warning("PaddleOCR failed (%s); falling back to Tesseract", exc)
+
     # Open the image given by the caller and return the text Tesseract reads
     image = Image.open(image_path)
     return pytesseract.image_to_string(image)
@@ -189,6 +210,23 @@ def _largest_paise(lines):
     return best
 
 
+def _largest_plain_amount(lines):
+    """A bare number standing alone, e.g. a handwritten slip that says `50`.
+
+    Only whole lines are accepted and the number is capped at five digits, so
+    phone numbers, PIN codes and years embedded in text cannot win.
+    """
+    best = None
+    for line in lines:
+        match = re.fullmatch(r"\W*(?:rs\.?\s*)?(\d{1,5})", line, re.IGNORECASE)
+        if not match:
+            continue
+        value = _to_decimal(match.group(1))
+        if value and (best is None or value > best):
+            best = value
+    return best
+
+
 def find_amount(text):
     # Remove "RM" so it cannot be read as money, and repair decimal points that
     # OCR wrote as a comma or split with a space
@@ -220,7 +258,11 @@ def find_amount(text):
         return max(subs)
     # No word marks the total: some receipts print just the amount, or OCR
     # lost the label. The largest paise figure is the best remaining guess.
-    return _largest_paise(lines)
+    found = _largest_paise(lines)
+    if found is not None:
+        return found
+    # Handwritten slips print a bare number with no paise and no label
+    return _largest_plain_amount(lines)
 
 
 def _parse_date(value):

@@ -1,0 +1,4 @@
+# Optional OCR engine. The app runs with Tesseract alone; install these only to
+# use OCR_PROVIDER=paddle. PaddleOCR is local and needs no account or key.
+paddlepaddle==3.3.1
+paddleocr==3.8.0

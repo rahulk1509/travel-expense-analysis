@@ -35,7 +35,7 @@ The rulebook is data, not code. HR configures limits per **grade × city × cate
 ## Capabilities and Constraints
 
 - Django + SQLite, server-rendered templates. No SPA, no UI build step.
-- OCR runs locally through Tesseract (`expense/ocr.py`). **Hard constraint: bills never leave the machine.** Any future feature that ships a bill or its text to a third party breaks this.
+- OCR runs locally through Tesseract (`expense/ocr.py`), with PaddleOCR as an optional second local engine (`OCR_PROVIDER=paddle`). **Hard constraint: bills never leave the machine.** Any future feature that ships a bill or its text to a third party breaks this.
 - OCR only fills fields the employee left blank; typed values win.
 - Flag types: `over_limit`, `duplicate`, `out_of_dates`, `missing`, `unclear`, `policy_missing`.
 - A grade/city/category with no `PolicyLimit` row silently disables the check — hence a dedicated `policy_missing` flag.

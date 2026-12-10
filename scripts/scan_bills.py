@@ -22,11 +22,17 @@ from expense.ocr import (
     find_gst,
     guess_category,
     guess_vendor,
+    provider,
     read_bill,
 )
 
 FOLDER = r"C:\Users\Lil_r\Downloads\sample_bills"
-OUT = os.path.join("docs", "sample_bill_reads.csv")
+ENGINE = provider()
+OUT = os.path.join(
+    "docs",
+    "sample_bill_reads.csv" if ENGINE == "tesseract"
+    else f"sample_bill_reads_{ENGINE}.csv",
+)
 
 # Ground truth, read from the images by eye. file -> (kind, date, amount, vendor, gst)
 TRUTH = {
@@ -61,8 +67,9 @@ TRUTH = {
 }
 
 COLUMNS = [
-    "file", "kind", "ocr_date", "ocr_amount", "ocr_vendor", "ocr_gst",
-    "ocr_category", "true_date", "true_amount", "true_vendor", "true_gst",
+    "file", "provider", "kind", "ocr_date", "ocr_amount", "ocr_vendor",
+    "ocr_gst", "ocr_category", "true_date", "true_amount", "true_vendor",
+    "true_gst",
 ]
 
 
@@ -90,6 +97,7 @@ def main():
         )
         rows.append({
             "file": name,
+            "provider": ENGINE,
             "kind": kind,
             "ocr_date": find_date(text) or "",
             "ocr_amount": find_amount(text) or "",
@@ -101,11 +109,12 @@ def main():
             "true_vendor": t_vendor,
             "true_gst": t_gst,
         })
+        vendor = rows[-1]["ocr_vendor"][:22].encode("ascii", "replace").decode()
         print(f"{len(rows):2}. {name[-22:]:22} | {kind:11} "
               f"| date={rows[-1]['ocr_date']!s:10} "
               f"| amt={rows[-1]['ocr_amount']!s:>9} "
               f"| gst={rows[-1]['ocr_gst']!s:15} "
-              f"| {rows[-1]['ocr_vendor'][:22]}")
+              f"| {vendor}")
 
     with open(OUT, "w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=COLUMNS)
@@ -127,7 +136,7 @@ def main():
          lambda row: row["ocr_vendor"].strip().lower()
                      == row["true_vendor"].strip().lower()),
     ]
-    print(f"\nprinted bills: {len(printed)}")
+    print(f"\nprinted bills: {len(printed)}  (engine: {ENGINE})")
     for field, truth_key, check in fields:
         applicable = [row for row in printed if row[truth_key]]
         correct = sum(1 for row in applicable if check(row))
