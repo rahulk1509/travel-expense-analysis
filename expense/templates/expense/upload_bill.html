@@ -21,7 +21,7 @@
     {% endif %}
 
     <div class="field field-full">
-      <label for="{{ form.file.id_for_label }}">Bill image or PDF</label>
+      <label for="{{ form.file.id_for_label }}">Bill photo (JPG, PNG or WebP)</label>
       {{ form.file }}
       {% if form.file.help_text %}<span class="helptext">{{ form.file.help_text }}</span>{% endif %}
       {{ form.file.errors }}
@@ -60,6 +60,12 @@
           <span class="helptext">{{ form.gst_number.help_text }}</span>
         {% endif %}
         {{ form.gst_number.errors }}
+      </div>
+      <div class="field">
+        <label for="{{ form.nights.id_for_label }}">Nights covered</label>
+        {{ form.nights }}
+        <span class="helptext">{{ form.nights.help_text }}</span>
+        {{ form.nights.errors }}
       </div>
       <div class="field">
         <label for="{{ form.tax_amount.id_for_label }}">GST in this bill (₹)</label>

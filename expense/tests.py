@@ -6,6 +6,7 @@ import tempfile
 from decimal import Decimal
 from unittest.mock import patch
 
+from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
 from django.db.models import ProtectedError
@@ -130,6 +131,21 @@ class ExpenseModelTests(TestCase):
         self.assertIsNone(bill.bill_date)
         self.assertIsNone(bill.amount)
 
+    # Proves an amount larger than the column can hold cannot be stored at all,
+    # so a bad OCR read can never make the claims pages crash on read
+    def test_oversized_amount_is_rejected_by_the_database(self):
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Bill.objects.create(
+                    claim=self.claim,
+                    file=SimpleUploadedFile(
+                        "huge.jpg", b"x", content_type="image/jpeg"
+                    ),
+                    bill_date=datetime.date(2026, 11, 2),
+                    amount=Decimal("123456789012.34"),
+                    category="hotel",
+                )
+
     # Proves a flag can exist with no bill, e.g. a "missing bill" problem
     def test_flag_allows_no_bill(self):
         flag = Flag.objects.create(
@@ -147,6 +163,32 @@ class ExpenseModelTests(TestCase):
         self.assertEqual(self.claim.status, "submitted")
         self.claim.refresh_from_db()
         self.assertEqual(self.claim.status, "submitted")
+
+    # Proves a trip cannot end before it starts, which would put every bill
+    # outside the trip dates and turn a real stay into a fake violation
+    def test_reversed_trip_dates_are_rejected(self):
+        trip = Trip(
+            employee=self.employee,
+            source="Chennai",
+            city="Mumbai",
+            start_date=datetime.date(2026, 11, 5),
+            end_date=datetime.date(2026, 11, 3),
+        )
+        with self.assertRaises(ValidationError):
+            trip.full_clean()
+
+    # Proves a negative advance cannot inflate the balance the company owes
+    def test_negative_advance_is_rejected(self):
+        trip = Trip(
+            employee=self.employee,
+            source="Chennai",
+            city="Mumbai",
+            start_date=datetime.date(2026, 11, 1),
+            end_date=datetime.date(2026, 11, 3),
+            advance_amount=Decimal("-1000"),
+        )
+        with self.assertRaises(ValidationError):
+            trip.full_clean()
 
 
 class BillFormGSTINTests(TestCase):
@@ -238,6 +280,18 @@ class OcrExtractionTests(TestCase):
     def test_amount_takes_last_total(self):
         text = "SUB TOTAL 7,000.00\nGRAND TOTAL 7,840.00"
         self.assertEqual(find_amount(text), Decimal("7840.00"))
+
+    # Proves Indian lakh grouping is read as one number, not cut at the first
+    # comma: "1,04,600.00" is 104,600, not 1.04
+    def test_amount_indian_grouping(self):
+        self.assertEqual(
+            find_amount("Grand Total 1,04,600.00"), Decimal("104600.00")
+        )
+        self.assertEqual(find_amount("Total 2,50,000.00"), Decimal("250000.00"))
+
+    # Proves a comma with no label and no paise is still an amount (1,999)
+    def test_amount_comma_without_paise(self):
+        self.assertEqual(find_amount("Rs 1,999"), Decimal("1999"))
 
     # Proves an amount without decimals still works
     def test_amount_without_decimals(self):
@@ -440,7 +494,8 @@ class ClaimCheckTests(TestCase):
             level=3, city_tier="A", category="accommodation", limit_per_day=5000
         )
 
-    def make_bill(self, bill_date, amount, category="hotel", tax_amount=None):
+    def make_bill(self, bill_date, amount, category="hotel", tax_amount=None,
+                  nights=1):
         # Helper: each test states only the values it cares about
         return Bill.objects.create(
             claim=self.claim,
@@ -449,6 +504,16 @@ class ClaimCheckTests(TestCase):
             amount=amount,
             category=category,
             tax_amount=tax_amount,
+            nights=nights,
+        )
+
+    # Proves an admin-created claim with no bills is not presented as compliant:
+    # it says there is nothing to check, rather than "every bill is within policy"
+    def test_empty_claim_page_does_not_claim_it_is_clean(self):
+        response = self.client.get(reverse("claim_detail", args=[self.claim.id]))
+        self.assertContains(response, "No bills to check yet")
+        self.assertNotContains(
+            response, "No flags. Every bill is within policy"
         )
 
     # Proves a bill inside the trip dates and under the limit raises no flags
@@ -468,9 +533,26 @@ class ClaimCheckTests(TestCase):
         PolicyLimit.objects.create(
             level=3, city_tier="C", category="accommodation", limit_per_day=2000
         )
-        bill = self.make_bill(datetime.date(2026, 11, 2), 9000)  # 4,500/night
+        bill = self.make_bill(datetime.date(2026, 11, 2), 9000, nights=2)  # 4,500/night
         check_claim(self.claim)
         self.assertTrue(Flag.objects.filter(bill=bill, flag_type="over_limit").exists())
+
+    # Proves the city name is stripped and matched case-insensitively, so an
+    # admin typing "Mumbai " does not silently move the claim to Tier C
+    def test_city_trailing_space_keeps_its_tier(self):
+        Bill.objects.create(
+            claim=self.claim,
+            file=SimpleUploadedFile("b.jpg", b"fake", content_type="image/jpeg"),
+            bill_date=datetime.date(2026, 11, 2),
+            amount=Decimal("9000"),
+            category="hotel",
+            nights=2,
+        )
+        # 9,000 over two nights is 4,500, inside Mumbai Tier A's 5,000 cap
+        self.claim.trip.city = "Mumbai "
+        self.claim.trip.save(update_fields=["city"])
+        check_claim(self.claim)
+        self.assertFalse(Flag.objects.filter(flag_type="over_limit").exists())
 
     # Proves a bill dated after the trip ended is flagged out_of_dates
     def test_bill_after_trip_is_flagged(self):
@@ -487,22 +569,29 @@ class ClaimCheckTests(TestCase):
         check_claim(self.claim)
         self.assertFalse(Flag.objects.filter(flag_type="out_of_dates").exists())
 
-    # Proves the limit is applied per night: 5001 for two nights is 2500 a
-    # night, inside the 5000 cap, so it must not be flagged
+    # Proves the limit is applied per night: 9,000 for two nights is 4,500 a
+    # night, inside the 5,000 cap, so it must not be flagged
     def test_total_under_limit_when_spread_over_nights(self):
-        self.make_bill(datetime.date(2026, 11, 2), 9000)
+        self.make_bill(datetime.date(2026, 11, 2), 9000, nights=2)
         check_claim(self.claim)
         self.assertFalse(Flag.objects.filter(flag_type="over_limit").exists())
 
+    # Proves a single night in a longer trip is judged on that one night, not
+    # divided by the whole trip: 20,000 for one night is 4x the 5,000 cap
+    def test_one_night_bill_is_not_divided_by_the_trip_length(self):
+        bill = self.make_bill(datetime.date(2026, 11, 2), 20000)
+        check_claim(self.claim)
+        self.assertTrue(Flag.objects.filter(bill=bill, flag_type="over_limit").exists())
+
     # Proves room spend above the per-night limit is flagged over_limit
     def test_bill_over_limit_is_flagged(self):
-        bill = self.make_bill(datetime.date(2026, 11, 2), 10001)
+        bill = self.make_bill(datetime.date(2026, 11, 2), 10001, nights=2)
         check_claim(self.claim)
         self.assertTrue(Flag.objects.filter(bill=bill, flag_type="over_limit").exists())
 
     # Proves an amount exactly equal to the limit is allowed (boundary check)
     def test_bill_equal_to_limit_not_flagged(self):
-        self.make_bill(datetime.date(2026, 11, 2), 10000)
+        self.make_bill(datetime.date(2026, 11, 2), 10000, nights=2)
         check_claim(self.claim)
         self.assertFalse(Flag.objects.filter(flag_type="over_limit").exists())
 
@@ -510,7 +599,7 @@ class ClaimCheckTests(TestCase):
     # applied, because the policy caps room charges excluding taxes
     def test_tax_is_excluded_from_the_room_limit(self):
         # 10,400 including 900 tax = 9,500 room charge, 4,750 a night
-        self.make_bill(datetime.date(2026, 11, 2), 10400, tax_amount=900)
+        self.make_bill(datetime.date(2026, 11, 2), 10400, tax_amount=900, nights=2)
         check_claim(self.claim)
         self.assertFalse(Flag.objects.filter(flag_type="over_limit").exists())
 
@@ -592,6 +681,19 @@ class ClaimCheckTests(TestCase):
         self.make_bill(datetime.date(2026, 11, 2), 300, category="food")
         check_claim(self.claim)
         self.assertFalse(Flag.objects.filter(flag_type="over_limit").exists())
+
+    # Proves the receipt exemption cannot hide a missing date on a hotel bill:
+    # the exemption is for auto fare, tips and porter charges only
+    def test_no_receipt_needed_does_not_hide_a_missing_hotel_date(self):
+        bill = Bill.objects.create(
+            claim=self.claim,
+            file=SimpleUploadedFile("bill.jpg", b"fake", content_type="image/jpeg"),
+            category="hotel",
+            amount=9000,
+            no_receipt_needed=True,
+        )
+        check_claim(self.claim)
+        self.assertTrue(Flag.objects.filter(bill=bill, flag_type="unclear").exists())
 
     # Proves a small charge the policy exempts from receipts is not reported as
     # unreadable just because OCR could not read a handwritten slip
@@ -889,9 +991,10 @@ class UploadBillOcrTests(TestCase):
         self.claim.refresh_from_db()
         self.assertEqual(self.claim.status, Claim.Status.SUBMITTED)
 
-    # Proves a human decision is never overwritten by a later upload
+    # Proves a decided claim is reopened by new evidence, because the decision
+    # was made without this bill. Uploading a clean bill leaves it Submitted.
     @patch("expense.views.read_bill")
-    def test_upload_does_not_reopen_a_decided_claim(self, mock_read):
+    def test_upload_reopens_a_decided_claim(self, mock_read):
         PolicyLimit.objects.create(
             level=3, city_tier="A", category="accommodation", limit_per_day=2000
         )
@@ -900,7 +1003,65 @@ class UploadBillOcrTests(TestCase):
         mock_read.return_value = "HOTEL TAJ\nDate: 02/11/2026\nGrand Total 6000.00"
         self.post_bill()
         self.claim.refresh_from_db()
-        self.assertEqual(self.claim.status, Claim.Status.APPROVED)
+        self.assertEqual(self.claim.status, Claim.Status.FLAGGED)
+
+    # Proves a long number OCR read as money is left blank instead of poisoning
+    # the amount column, and the claim page still opens with a clear finding
+    @patch("expense.views.read_bill")
+    def test_oversized_ocr_amount_is_left_blank(self, mock_read):
+        mock_read.return_value = "Grand Total 999999999999.99"
+        response = self.post_bill()
+        self.assertRedirects(
+            response, reverse("claim_detail", args=[self.claim.pk])
+        )
+        bill = Bill.objects.get()
+        self.assertIsNone(bill.amount)
+        page = self.client.get(reverse("claim_detail", args=[self.claim.pk]))
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, "Bill amount not entered")
+
+    # Proves a PDF is refused by the form: OCR cannot read one, so accepting it
+    # would silently produce a bill with no date and no amount
+    def test_pdf_upload_is_rejected(self):
+        upload = SimpleUploadedFile(
+            "bill.pdf", b"%PDF-1.4 fake", content_type="application/pdf"
+        )
+        response = self.client.post(
+            reverse("upload_bill"),
+            {"claim": self.claim.pk, "category": "hotel", "file": upload},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "PDFs are not supported yet")
+        self.assertEqual(Bill.objects.count(), 0)
+
+    # Proves HTML is refused: served from /media/ it would run on this origin
+    def test_html_upload_is_rejected(self):
+        upload = SimpleUploadedFile(
+            "page.html", b"<script>alert(1)</script>", content_type="text/html"
+        )
+        response = self.client.post(
+            reverse("upload_bill"),
+            {"claim": self.claim.pk, "category": "hotel", "file": upload},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "JPG, PNG or WebP")
+        self.assertEqual(Bill.objects.count(), 0)
+
+    # Proves a negative amount is refused by the form, so it cannot cancel a
+    # real overrun in the settlement
+    def test_negative_amount_is_rejected(self):
+        response = self.post_bill(amount="-5000", bill_date="2026-11-02")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Bill.objects.count(), 0)
+
+    # Proves the receipt exemption cannot be ticked on a hotel bill from the form
+    def test_no_receipt_needed_on_a_hotel_bill_is_rejected(self):
+        response = self.post_bill(
+            bill_date="2026-11-02", amount="9000", no_receipt_needed="on"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Only auto fare")
+        self.assertEqual(Bill.objects.count(), 0)
 
 
 
@@ -958,6 +1119,15 @@ class ReviewClaimTests(TestCase):
         self.claim.refresh_from_db()
         self.assertEqual(self.claim.status, "submitted")
         self.assertEqual(self.claim.hr_comment, "")
+
+    # Proves a valid status no button offers ("submitted") cannot un-approve a
+    # claim that HR already approved
+    def test_submitted_status_is_not_accepted_from_a_crafted_post(self):
+        self.claim.status = Claim.Status.APPROVED
+        self.claim.save(update_fields=["status"])
+        self.review(status="submitted")
+        self.claim.refresh_from_db()
+        self.assertEqual(self.claim.status, Claim.Status.APPROVED)
 
     # Proves a plain GET changes nothing (only POST is accepted)
     def test_get_does_not_change_anything(self):

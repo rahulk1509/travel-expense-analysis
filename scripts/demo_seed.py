@@ -86,6 +86,7 @@ def make_claim(employee, city, start, nights, bills, advance=0, status=None,
             amount=Decimal(bill["amount"]),
             vendor_name=bill.get("vendor", "Sample Vendor"),
             gst_number=bill.get("gst", ""),
+            nights=bill.get("nights", 1),
             tax_amount=Decimal(bill["tax"]) if bill.get("tax") else None,
             no_receipt_needed=bill.get("small", False),
         )
@@ -107,7 +108,7 @@ def main():
     clean = make_claim(
         make_employee("01", "Priya Raman", "M2", "Sales"),
         "Coimbatore", day, 3,
-        [{"category": "hotel", "amount": "3200", "tax": "400",
+        [{"category": "hotel", "amount": "3200", "tax": "400", "nights": 3,
           "vendor": "Hotel Annapoorna"}],
         claim_id=20,
     )
@@ -117,7 +118,7 @@ def main():
     over = make_claim(
         make_employee("02", "Arjun Menon", "M1", "Projects"),
         "Coimbatore", day, 2,
-        [{"category": "hotel", "amount": "28000", "tax": "2500",
+        [{"category": "hotel", "amount": "28000", "tax": "2500", "nights": 2,
           "vendor": "Le Meridien"}],
         claim_id=21,
     )
@@ -158,7 +159,7 @@ def main():
         make_employee("07", "Naveen Prasad", "M3", "Operations"),
         "Coimbatore", day, 2,
         [
-            {"category": "hotel", "amount": "34000", "tax": "3000",
+            {"category": "hotel", "amount": "34000", "tax": "3000", "nights": 2,
              "vendor": "Radisson"},
             {"category": "food", "amount": "1200", "vendor": "Copper Chimney",
              "date": day - dt.timedelta(days=6)},

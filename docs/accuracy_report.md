@@ -78,6 +78,11 @@ and ranks the labels:
 Example that now works: `NETT TOTAL: RM7.70` is chosen instead of
 `TOTAL AMOUNT: RM7.72`.
 
+Indian grouping is also handled: `1,04,600.00` is read as **104,600**, not
+**1.04**. A comma becomes a decimal point only when exactly two digits follow it
+and the number ends there; every other comma is a thousands separator and is
+removed.
+
 ### 5.2 Date (36.7% → 100% in text mode)
 
 Three problems, three fixes:

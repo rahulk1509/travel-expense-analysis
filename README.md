@@ -51,7 +51,7 @@ Open <http://127.0.0.1:8000/>.
 | --- | --- |
 | `/` | Dashboard: claim counts by status, flagged bills, money totals |
 | `/claims/` | All claims, with their flags and settlement |
-| `/upload/` | Phone-friendly upload form — pick a trip, take or choose a photo |
+| `/upload/` | Phone-friendly upload form — pick a trip, take or choose a JPG/PNG/WebP photo (10 MB max) |
 | `/claims/<id>/` | One claim: every bill, its flags with reasons, the decision panel |
 | `/claims/<id>/review/` | Approve / reject / query action |
 | `/bills/<id>/edit/` | Correct anything OCR read wrongly |
@@ -71,7 +71,9 @@ The rulebook is data, not code. `PolicyLimit` holds one row per
 
 Rules already encoded in `expense/checks.py`:
 
-- **Hotel** compares room charges **excluding GST**, divided by trip nights.
+- **Hotel** compares room charges **excluding GST**, divided by the nights the
+  bill itself covers (one night by default), not by the whole trip. A one-night
+  stay inside a longer trip is therefore judged on that one night.
 - **Food / boarding** is summed **per day** across the trip, not per bill.
 - A category whose limit is blank means "reasonable actuals" — it is reported,
   not judged.
@@ -79,7 +81,8 @@ Rules already encoded in `expense/checks.py`:
   so a handwritten slip can be entered with **no receipt needed**.
 - A missing limit row raises `policy_missing` instead of silently passing.
 
-HR can change any number in `/admin/` and every claim re-checks on next load.
+HR can change any number in `/admin/`; a claim re-checks when a bill is uploaded
+or edited.
 
 ## OCR accuracy
 
@@ -122,7 +125,7 @@ honestly.
 .\venv\Scripts\python manage.py test expense
 ```
 
-109 tests cover the policy engine (limits, nights, tax exclusion, per-day
+128 tests cover the policy engine (limits, nights, tax exclusion, per-day
 sums, missing limits), OCR parsing (dates, amounts, GSTIN, handwriting
 fallbacks), the upload form, the review actions and the OCR provider switch.
 
@@ -135,7 +138,7 @@ expense/            the app
   ocr.py            OCR entry point, parsing rules, provider switch
   ocr_paddle.py     optional PaddleOCR adapter
   views.py          dashboard, list, upload, detail, review, bill edit
-  tests.py          the 109 tests
+  tests.py          the 128 tests
 expense_project/    settings and root URLs
 scripts/            seed_policy, demo_seed, scan_bills, accuracy
 docs/               accuracy report and raw OCR readings

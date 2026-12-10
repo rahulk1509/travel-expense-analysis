@@ -1,3 +1,5 @@
+import logging
+
 from django.db.models import Count, Q, Sum
 from django.db.models.functions import TruncMonth
 from django.shortcuts import render, redirect ,get_object_or_404
@@ -9,8 +11,10 @@ from .checks import (
     DECISION_FLAG_TYPES,
 )
 from .forms import BillEditForm, BillForm
-from .models import Bill, CATEGORY_CHOICES, Claim
+from .models import Bill, CATEGORY_CHOICES, Claim, MAX_MONEY
 from .ocr import find_amount, find_date, find_gst, guess_vendor, read_bill
+
+logger = logging.getLogger(__name__)
 
 
 def claim_list(request):
@@ -132,12 +136,23 @@ def fill_from_ocr(bill):
     if bill.bill_date is None:
         bill.bill_date = find_date(text)
     if bill.amount is None:
-        bill.amount = find_amount(text)
+        amount = find_amount(text)
+        # A number the column cannot hold would crash the claim page and the
+        # claims list. Leaving the field empty gives the employee an "amount
+        # not entered" flag instead, which is recoverable.
+        if amount is not None and amount <= MAX_MONEY:
+            bill.amount = amount
+        elif amount is not None:
+            logger.warning(
+                "OCR read an amount too large for the column (%s); left blank",
+                amount,
+            )
     if not bill.vendor_name:
         # Cut to 150 characters: vendor_name is max_length=150
         bill.vendor_name = (guess_vendor(text) or "")[:150]
     if not bill.gst_number:
-        bill.gst_number = find_gst(text) or ""
+        gst = find_gst(text) or ""
+        bill.gst_number = gst[:15]  # gst_number is max_length=15
     bill.save()
 
 
@@ -148,7 +163,9 @@ def upload_bill(request):
             bill = form.save()  # writes the row and the file to media/
             fill_from_ocr(bill)
             check_claim(bill.claim)  # refresh the flags for this claim
-            sync_claim_status(bill.claim)  # and say so on the list
+            # force=True: new evidence reopens a claim HR had already decided,
+            # because that decision was made without this bill.
+            sync_claim_status(bill.claim, force=True)
             # Land on the claim, not the list: the uploader wants to see what
             # the policy check made of the bill they just added.
             return redirect("claim_detail", claim_id=bill.claim_id)
@@ -165,7 +182,7 @@ def bill_edit(request, bill_id):
         if form.is_valid():
             bill = form.save()
             check_claim(bill.claim)  # the old flags are rebuilt from the new values
-            sync_claim_status(bill.claim)
+            sync_claim_status(bill.claim)  # a correction does not reopen a decision
             return redirect("claim_detail", claim_id=bill.claim_id)
     else:
         form = BillEditForm(instance=bill)
@@ -191,8 +208,14 @@ def review_claim(request, claim_id):
 
     if request.method == "POST":
         new_status = request.POST.get("status")
-        # Accept only the values the model knows about
-        if new_status in Claim.Status:
+        # Only the three decisions the buttons offer. Accepting any value in
+        # Claim.Status would let a crafted POST quietly un-approve a claim.
+        allowed = {
+            Claim.Status.APPROVED,
+            Claim.Status.REJECTED,
+            Claim.Status.QUERY,
+        }
+        if new_status in allowed:
             claim.status = new_status
             claim.hr_comment = request.POST.get("hr_comment", "").strip()
             claim.save()

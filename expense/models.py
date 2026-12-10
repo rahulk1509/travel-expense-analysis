@@ -1,4 +1,29 @@
+from decimal import Decimal
+
+from django.core.exceptions import ValidationError
+from django.core.validators import (
+    FileExtensionValidator,
+    MaxValueValidator,
+    MinValueValidator,
+)
 from django.db import models
+from django.db.models import F
+
+# A photo of a bill is a few MB at most. The cap keeps a stray 200 MB file from
+# filling the disk, and the suffix list blocks HTML/SVG, which a browser would
+# happily execute when the file is opened from /media/.
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+
+# amount and tax_amount are max_digits=10, decimal_places=2, so this is the
+# largest value those columns can hold. The database refuses anything larger:
+# an OCR misread written straight to the table would otherwise make every page
+# that reads the column crash.
+MAX_MONEY = Decimal("9999999.99")
+
+
+def validate_upload_size(upload):
+    if upload.size > MAX_UPLOAD_BYTES:
+        raise ValidationError("Keep the bill photo under 10 MB.")
 
 # Shared by Bill and PolicyLimit, so the stored values always match
 CATEGORY_CHOICES = [
@@ -66,10 +91,39 @@ class Trip(models.Model):
     city = models.CharField(max_length=100)  # decides the limit
     start_date = models.DateField()  # bills outside these dates get flagged
     end_date = models.DateField()
-    advance_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    advance_amount = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0,
+        validators=[MinValueValidator(0)],
+    )
     status = models.CharField(
         max_length=20, choices=Status.choices, default=Status.APPROVED
     )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(advance_amount__gte=0),
+                name="trip_advance_not_negative",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(advance_amount__lte=MAX_MONEY),
+                name="trip_advance_fits_the_column",
+            ),
+            # A reversed trip is also rejected by clean() for admin forms; the
+            # constraint protects imports and shell scripts that skip validation.
+            models.CheckConstraint(
+                condition=models.Q(end_date__gte=F("start_date")),
+                name="trip_end_not_before_start",
+            ),
+        ]
+
+    def clean(self):
+        # Admin forms run full_clean, so a reversed trip is rejected before it
+        # can turn every bill into "outside trip dates".
+        if self.start_date and self.end_date and self.end_date < self.start_date:
+            raise ValidationError(
+                {"end_date": "The trip cannot end before it starts."}
+            )
 
     def __str__(self):
         return f"{self.employee.name}: {self.source} to {self.city}"
@@ -102,22 +156,68 @@ class Claim(models.Model):
 
 class Bill(models.Model):
     claim = models.ForeignKey(Claim, on_delete=models.PROTECT)
-    file = models.FileField(upload_to="bills/")  # uploaded image or PDF
+    file = models.FileField(
+        upload_to="bills/",
+        validators=[
+            FileExtensionValidator(
+                ["jpg", "jpeg", "png", "webp"],
+                message=(
+                    "Upload a photo of the bill (JPG, PNG or WebP). "
+                    "PDFs are not supported yet."
+                ),
+            ),
+            validate_upload_size,
+        ],
+        help_text="JPG, PNG or WebP photo, up to 10 MB.",
+    )
     # null + blank so a bill can be saved even if OCR can't read these
     bill_date = models.DateField(null=True, blank=True)
-    amount = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    amount = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(0)],
+    )
     vendor_name = models.CharField(max_length=150, blank=True)
     gst_number = models.CharField(max_length=15, blank=True)  # GSTIN is 15 characters
     category = models.CharField(max_length=20, choices=CATEGORY_CHOICES)
+    # A hotel bill usually covers the whole stay, but a single night of a longer
+    # trip is normal too. The policy limit is per night, so the bill says how
+    # many nights it pays for; dividing by the trip length would let a one-night
+    # stay hide behind a four-night trip.
+    nights = models.PositiveSmallIntegerField(
+        default=1,
+        validators=[MinValueValidator(1), MaxValueValidator(365)],
+        help_text="Nights this bill covers. Only used for hotel bills.",
+    )
     # The policy caps room charges *excluding* taxes, while the bill prints the
     # grand total. Keeping the tax apart is what makes the two comparable.
     tax_amount = models.DecimalField(
-        max_digits=10, decimal_places=2, null=True, blank=True
+        max_digits=10, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(0)],
     )
     # Not every bill needs a receipt: the policy exempts auto fare, tips and
     # porter charges. Those are written on a slip, so OCR will never read them
     # and flagging them as unreadable would be wrong.
     no_receipt_needed = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(amount__gte=0) | models.Q(amount__isnull=True),
+                name="bill_amount_not_negative",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(amount__lte=MAX_MONEY) | models.Q(amount__isnull=True),
+                name="bill_amount_fits_the_column",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(tax_amount__gte=0) | models.Q(tax_amount__isnull=True),
+                name="bill_tax_not_negative",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(tax_amount__lte=MAX_MONEY) | models.Q(tax_amount__isnull=True),
+                name="bill_tax_fits_the_column",
+            ),
+        ]
 
     def __str__(self):
         return f"Bill {self.id} - {self.category} - {self.amount}"

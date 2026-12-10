@@ -15,11 +15,13 @@ class BillForm(forms.ModelForm):
             "amount",
             "vendor_name",
             "gst_number",
+            "nights",
             "tax_amount",
             "no_receipt_needed",
         ]
         labels = {
             "tax_amount": "GST in this bill (₹)",
+            "nights": "Nights covered by this bill",
             "no_receipt_needed": "Small charge, no receipt needed",
         }
         help_texts = {
@@ -28,10 +30,22 @@ class BillForm(forms.ModelForm):
                 "Accommodation limits apply to room charges excluding tax."
             ),
             "no_receipt_needed": (
-                "Auto fare, tips, porter charges - the policy does not need a "
-                "receipt for these, so a handwritten slip is fine."
+                "Auto fare, tips, porter charges only - the policy does not need "
+                "a receipt for these, so a handwritten slip is fine."
             ),
         }
+        widgets = {
+            "nights": forms.NumberInput(attrs={"min": 1, "max": 365}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Most bills cover one night or are not hotel bills at all, so the field
+        # never blocks an upload. Leaving it empty means one night.
+        self.fields["nights"].required = False
+
+    def clean_nights(self):
+        return self.cleaned_data.get("nights") or 1
 
     def clean_gst_number(self):
         # Uppercase first: GSTINs are always printed in capitals, but people
@@ -49,6 +63,28 @@ class BillForm(forms.ModelForm):
             )
         return gstin
 
+    def clean(self):
+        # Cross-field rules the column validators cannot express
+        data = super().clean()
+        amount = data.get("amount")
+        tax = data.get("tax_amount")
+
+        # GST above the bill total would make the room charge negative and hide
+        # an over-limit bill behind the clamp in the policy check.
+        if amount is not None and tax is not None and tax > amount:
+            self.add_error(
+                "tax_amount", "GST cannot be more than the bill amount."
+            )
+
+        # The receipt exemption belongs to auto fare, tips and porter charges.
+        # Letting a hotel bill tick it would silence its missing date.
+        if data.get("no_receipt_needed") and data.get("category") != "local_transport":
+            self.add_error(
+                "no_receipt_needed",
+                "Only auto fare, tips and porter charges can skip the receipt.",
+            )
+        return data
+
 
 class BillEditForm(BillForm):
     """Correct what OCR misread on an uploaded bill.
@@ -62,7 +98,7 @@ class BillEditForm(BillForm):
     class Meta(BillForm.Meta):
         fields = [
             "category", "bill_date", "amount", "vendor_name", "gst_number",
-            "tax_amount", "no_receipt_needed",
+            "nights", "tax_amount", "no_receipt_needed",
         ]
         labels = {
             **BillForm.Meta.labels,

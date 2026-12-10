@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load humanize %}
 
 {% block title %}Claim C-{{ claim.id }}{% endblock %}
 
@@ -61,7 +62,11 @@
               {{ flag.reason }}
             </li>
           {% empty %}
-            <li class="is-clear">No flags. Every bill is within policy for this level and city tier.</li>
+            {% if bills %}
+              <li class="is-clear">No flags. Every bill is within policy for this level and city tier.</li>
+            {% else %}
+              <li class="is-clear">No bills to check yet.</li>
+            {% endif %}
           {% endfor %}
         </ul>
       </div>
@@ -92,8 +97,9 @@
                 <td>{{ bill.vendor_name|default:"—" }}</td>
                 <td class="num">
                   {% if bill.amount %}
-                    ₹{{ bill.amount }}
-                    {% if bill.tax_amount %}<span class="amount-note">incl. ₹{{ bill.tax_amount }} GST</span>{% endif %}
+                    ₹{{ bill.amount|floatformat:2|intcomma }}
+                    {% if bill.category == "hotel" and bill.nights > 1 %}<span class="amount-note">{{ bill.nights }} nights</span>{% endif %}
+                    {% if bill.tax_amount %}<span class="amount-note">incl. ₹{{ bill.tax_amount|floatformat:2|intcomma }} GST</span>{% endif %}
                   {% else %}—{% endif %}
                 </td>
                 <td>{{ bill.gst_number|default:"—" }}</td>
@@ -139,15 +145,15 @@
       <div class="settlement">
         <div class="row">
           <span class="k">Bills total</span>
-          <span class="v">₹{{ settlement.0 }}</span>
+          <span class="v">₹{{ settlement.0|floatformat:2|intcomma }}</span>
         </div>
         <div class="row">
           <span class="k">Advance paid</span>
-          <span class="v">₹{{ settlement.1 }}</span>
+          <span class="v">₹{{ settlement.1|floatformat:2|intcomma }}</span>
         </div>
         <div class="row is-total">
           <span class="k">Balance</span>
-          <span class="v">₹{{ settlement.2 }}</span>
+          <span class="v">₹{{ settlement.2|floatformat:2|intcomma }}</span>
         </div>
       </div>
     </div>

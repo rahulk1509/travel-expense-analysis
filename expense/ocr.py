@@ -38,9 +38,21 @@ MONEY_RE = r"(?<![\w-])(\d[\d,]*(?:\.\d{1,2})?)(?![\w%])"
 PAISE_RE = re.compile(r"(?<![\w-])(\d[\d,]*\.\d{2})(?![\d])")
 
 # OCR writes a decimal point as a comma or leaves a space after it: "20. 00",
-# "90,00". Fixing that before matching turns those into real amounts, without
-# touching genuine thousands separators like 1,046.00.
-DECIMAL_FIX_RE = re.compile(r"(?<=\d)\s*[.,]\s*(?=\d{2}(?!\d))")
+# "90,00". A comma is only a decimal separator when exactly two digits follow it
+# and the number ends there; every other comma is grouping and must be removed
+# without becoming a point ("1,04,600.00" must stay 1,04,600.00, not 1.04).
+NUMBER_RUN_RE = re.compile(r"\d+(?:[.,]\s?\d+)*")
+
+
+def _repair_numbers(text):
+    """Normalise OCR's separators inside every number, Indian grouping included."""
+
+    def fix(match):
+        token = re.sub(r"\s+", "", match.group(0))
+        token = re.sub(r",(?=\d{2}$)", ".", token)  # decimal comma
+        return token.replace(",", "")  # thousands separators
+
+    return NUMBER_RUN_RE.sub(fix, text)
 
 # Words that mark the final amount the customer pays
 STRONG_TOTAL_RE = re.compile(
@@ -231,7 +243,7 @@ def find_amount(text):
     # Remove "RM" so it cannot be read as money, and repair decimal points that
     # OCR wrote as a comma or split with a space
     clean = re.sub(r"\bRM\s*", " ", text)
-    clean = DECIMAL_FIX_RE.sub(".", clean)
+    clean = _repair_numbers(clean)
     # Remove tax rates like "6%" but keep the rest of the line ("total 1,046.00")
     clean = re.sub(r"\d+\s*%", " ", clean)
     lines = [line.strip() for line in clean.splitlines()]

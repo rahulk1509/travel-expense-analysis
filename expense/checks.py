@@ -26,7 +26,8 @@ def _tier_for(city):
     # The policy prices cities by tier: Tier C is "other cities", i.e. the
     # default bucket. Only the named A and B cities need a row, so an unlisted
     # city gets C rather than a flag - that is what the document says.
-    row = CityTier.objects.filter(city__iexact=city).first()
+    # Strip and ignore case: "Chennai " typed into admin must not become Tier C.
+    row = CityTier.objects.filter(city__iexact=(city or "").strip()).first()
     return row.tier if row else "C"
 
 
@@ -70,7 +71,6 @@ def check_claim(claim):
     trip = claim.trip
     level = trip.employee.level
     tier = _tier_for(trip.city)
-    nights = trip.nights
 
     accommodation = []
     # Boarding is limited per day, so food bills are grouped by their date
@@ -82,8 +82,13 @@ def check_claim(claim):
         # Date check
         if bill.bill_date is None:
             # A receipt-free small charge is written by hand, so nothing can be
-            # read from it; that is expected, not a problem to report.
-            if not bill.no_receipt_needed:
+            # read from it; that is expected, not a problem to report. The
+            # exemption only covers auto fare, tips and porter charges: a hotel
+            # bill ticking the box must not silence its missing date.
+            exempt = (
+                bill.no_receipt_needed and bill.category == "local_transport"
+            )
+            if not exempt:
                 unclear.append("Bill date could not be read, needs manual entry")
         elif not (trip.start_date <= bill.bill_date <= trip.end_date):
             add_flag(claim, bill, "out_of_dates",
@@ -126,29 +131,26 @@ def check_claim(claim):
             boarding[bill.bill_date].append(bill)
 
     # Accommodation: the policy caps room charges per night, excluding taxes.
+    # Each hotel bill is judged on the nights it covers. Dividing the total by
+    # the trip length would let a single night of a long trip pass unnoticed.
     if accommodation:
         limit = _limit_for(level, tier, PolicyLimit.ACCOMMODATION)
         problem = _limit_problem(level, tier, limit, "accommodation")
-        target = _biggest(accommodation)
         if problem:
-            add_flag(claim, target, "policy_missing", problem)
+            add_flag(claim, _biggest(accommodation), "policy_missing", problem)
         else:
-            base = sum(
-                (
-                    bill.amount - (bill.tax_amount or Decimal("0"))
-                    for bill in accommodation
-                ),
-                Decimal("0"),
-            )
-            base = max(base, Decimal("0"))
-            per_night = base / nights
-            if per_night > limit.limit_per_day:
-                add_flag(
-                    claim, target, "over_limit",
-                    f"Rs {per_night:,.0f} per night exceeds the "
-                    f"Rs {limit.limit_per_day:,.0f} accommodation limit for "
-                    f"Level {level}, Tier {tier} city",
-                )
+            for bill in accommodation:
+                room = bill.amount - (bill.tax_amount or Decimal("0"))
+                room = max(room, Decimal("0"))
+                nights = bill.nights or 1
+                per_night = room / nights
+                if per_night > limit.limit_per_day:
+                    add_flag(
+                        claim, bill, "over_limit",
+                        f"Rs {per_night:,.0f} per night exceeds the "
+                        f"Rs {limit.limit_per_day:,.0f} accommodation limit for "
+                        f"Level {level}, Tier {tier} city",
+                    )
 
     # Boarding: the same daily cap applies to each day of the trip, so the day
     # is the unit, not the bill. Two meals on one day are added together.
@@ -178,14 +180,19 @@ def check_claim(claim):
 DECISION_FLAG_TYPES = ("over_limit", "duplicate", "out_of_dates", "missing", "unclear")
 
 
-def sync_claim_status(claim):
+def sync_claim_status(claim, force=False):
     """Point a waiting claim's status at what the last policy check found.
 
     Only a claim still waiting for HR moves. Once a person has approved,
-    rejected or queried it, that decision stands: correcting a bill afterwards
-    must not silently reopen a claim they have already closed.
+    rejected or queried it, that decision stands against the bills it saw:
+    correcting a typo afterwards must not silently reopen the claim.
+
+    A new bill is different evidence, so the upload view passes force=True and
+    the claim goes back into the queue.
     """
-    if claim.status not in (Claim.Status.SUBMITTED, Claim.Status.FLAGGED):
+    if not force and claim.status not in (
+        Claim.Status.SUBMITTED, Claim.Status.FLAGGED
+    ):
         return claim.status
 
     claim.status = (
