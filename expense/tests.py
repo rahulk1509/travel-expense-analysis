@@ -799,7 +799,10 @@ class UploadBillOcrTests(TestCase):
             "GSTIN: 27ABCDE1234F1Z5\n"
         )
         response = self.post_bill()
-        self.assertRedirects(response, reverse("claim_list"))
+        # The uploader lands on the claim so the new findings are visible
+        self.assertRedirects(
+            response, reverse("claim_detail", args=[self.claim.pk])
+        )
         bill = Bill.objects.get()
         self.assertEqual(bill.bill_date, datetime.date(2026, 11, 2))
         self.assertEqual(bill.amount, Decimal("4000.00"))
@@ -810,7 +813,9 @@ class UploadBillOcrTests(TestCase):
     @patch("expense.views.read_bill", side_effect=OSError("tesseract missing"))
     def test_ocr_failure_still_saves_the_bill(self, mock_read):
         response = self.post_bill()
-        self.assertRedirects(response, reverse("claim_list"))
+        self.assertRedirects(
+            response, reverse("claim_detail", args=[self.claim.pk])
+        )
         bill = Bill.objects.get()
         self.assertIsNone(bill.bill_date)
         self.assertIsNone(bill.amount)

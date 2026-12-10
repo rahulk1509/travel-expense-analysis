@@ -142,7 +142,9 @@ def upload_bill(request):
             fill_from_ocr(bill)
             check_claim(bill.claim)  # refresh the flags for this claim
             sync_claim_status(bill.claim)  # and say so on the list
-            return redirect("claim_list")
+            # Land on the claim, not the list: the uploader wants to see what
+            # the policy check made of the bill they just added.
+            return redirect("claim_detail", claim_id=bill.claim_id)
     else:
         form = BillForm()
     return render(request, "expense/upload_bill.html", {"form": form})
