@@ -55,7 +55,8 @@ def make_employee(code, name, grade, department):
     )
 
 
-def make_claim(employee, city, start, nights, bills, advance=0, status=None):
+def make_claim(employee, city, start, nights, bills, advance=0, status=None,
+               claim_id=None):
     trip = Trip.objects.create(
         employee=employee,
         source="Coimbatore",
@@ -64,7 +65,16 @@ def make_claim(employee, city, start, nights, bills, advance=0, status=None):
         end_date=start + dt.timedelta(days=nights),
         advance_amount=Decimal(advance),
     )
-    claim = Claim.objects.create(trip=trip)
+    # A fixed id keeps the demo script honest: reseeding the night before a
+    # walkthrough must not renumber the claims the script tells the mentor to
+    # open. AUTOINCREMENT would otherwise hand out C-29 the second time.
+    # If a real claim already owns that id, leave it alone and take the next.
+    if claim_id and Claim.objects.filter(pk=claim_id).exists():
+        print(f"  ! claim {claim_id} is taken; this one gets a new id")
+        claim_id = None
+    claim = Claim.objects.create(id=claim_id, trip=trip) if claim_id else (
+        Claim.objects.create(trip=trip)
+    )
     for bill in bills:
         Bill.objects.create(
             claim=claim,
@@ -97,6 +107,7 @@ def main():
         "Coimbatore", day, 3,
         [{"category": "hotel", "amount": "3200", "tax": "400",
           "vendor": "Hotel Annapoorna"}],
+        claim_id=20,
     )
 
     # 2. Over limit: Level 2 in an other city may spend 6,000 a night. Two
@@ -106,6 +117,7 @@ def main():
         "Coimbatore", day, 2,
         [{"category": "hotel", "amount": "28000", "tax": "2500",
           "vendor": "Le Meridien"}],
+        claim_id=21,
     )
 
     # 3. Duplicate: the same bill submitted twice.
@@ -118,6 +130,7 @@ def main():
             {"category": "travel", "amount": "2400", "vendor": "IndiGo",
              "date": day, "gst": "33ABCDE1234F1Z5"},
         ],
+        claim_id=22,
     )
 
     # 4. Out of dates: a taxi bill from before the trip began.
@@ -126,6 +139,7 @@ def main():
         "Coimbatore", day, 2,
         [{"category": "local_transport", "amount": "280", "vendor": "Ola",
           "date": day - dt.timedelta(days=9), "small": True}],
+        claim_id=23,
     )
 
     # 5. A limit the policy does not set: boarding for Levels 1-4 is
@@ -134,6 +148,7 @@ def main():
         make_employee("06", "Vignesh Kumar", "M2", "Field Service"),
         "Chennai", day, 3,
         [{"category": "food", "amount": "600", "vendor": "Saravana Bhavan"}],
+        claim_id=24,
     )
 
     # 6. Two problems at once, plus a real advance to show the settlement.
@@ -147,6 +162,7 @@ def main():
              "date": day - dt.timedelta(days=6)},
         ],
         advance=5000,
+        claim_id=25,
     )
 
     # Already decided, so the list looks like a working queue rather than a
@@ -156,12 +172,14 @@ def main():
         "Coimbatore", day, 2,
         [{"category": "travel", "amount": "1800", "vendor": "Air India"}],
         status=Claim.Status.APPROVED,
+        claim_id=26,
     )
     make_claim(
         make_employee("08", "Lakshmi Nair", "M1", "HR"),
         "Coimbatore", day, 1,
         [{"category": "food", "amount": "700", "vendor": "Saravana Bhavan"}],
         status=Claim.Status.REJECTED,
+        claim_id=27,
     )
     make_claim(
         make_employee("09", "Suresh Babu", "M2", "Field Service"),
@@ -169,6 +187,7 @@ def main():
         [{"category": "local_transport", "amount": "520", "vendor": "Fast Track",
           "small": True}],
         status=Claim.Status.QUERY,
+        claim_id=28,
     )
 
     # Point the fresh findings at the claims that need a decision.
