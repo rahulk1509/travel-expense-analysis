@@ -634,7 +634,18 @@ class ClaimCheckTests(TestCase):
             category="hotel",
         )
         check_claim(other_claim)
-        self.assertTrue(Flag.objects.filter(bill=dup, flag_type="duplicate").exists())
+        flag = Flag.objects.get(bill=dup, flag_type="duplicate")
+        # The reason names the claim to open, not a bill id nobody can see
+        self.assertIn(f"claim C-{self.claim.id}", flag.reason)
+
+    # Proves a duplicate inside one claim says "this claim" rather than naming itself
+    def test_duplicate_reason_points_at_this_claim(self):
+        self.make_bill(datetime.date(2026, 11, 2), 4000)
+        second = self.make_bill(datetime.date(2026, 11, 2), 4000)
+        check_claim(self.claim)
+        flag = Flag.objects.get(bill=second, flag_type="duplicate")
+        self.assertIn("another bill in this claim", flag.reason)
+        self.assertNotIn(f"C-{self.claim.id}", flag.reason)
 
     # Proves bills with no amount are never called duplicates of each other
     def test_unreadable_bills_are_not_duplicates(self):

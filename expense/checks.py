@@ -108,8 +108,12 @@ def check_claim(claim):
                 id__lt=bill.id,
             ).first()
             if original:
+                # Name the claim, not a database id: HR reads this reason and
+                # needs to know where to look, and bill ids mean nothing on screen.
+                where = ("another bill in this claim" if original.claim_id == claim.id
+                         else f"a bill already in claim C-{original.claim_id}")
                 add_flag(claim, bill, "duplicate",
-                         f"Same date, amount and GSTIN as bill {original.id}")
+                         f"Same date, amount and GSTIN as {where}")
 
         # Route the bill to its money rule. Bills with no amount cannot be
         # judged, and were already reported as unclear above.
