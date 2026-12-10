@@ -59,7 +59,9 @@ def make_claim(employee, city, start, nights, bills, advance=0, status=None,
                claim_id=None):
     trip = Trip.objects.create(
         employee=employee,
-        source="Coimbatore",
+        # Demo trips are intercity: a same-city "Coimbatore to Coimbatore"
+        # route reads like a bug on screen.
+        source="Chennai" if city == "Coimbatore" else "Coimbatore",
         city=city,
         start_date=start,
         end_date=start + dt.timedelta(days=nights),
