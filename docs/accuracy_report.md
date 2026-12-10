@@ -218,7 +218,35 @@ Requiring an exact match therefore scores zero. In the form the vendor is a
 suggestion the employee can correct, not an automatic decision; the first line
 is a reasonable prompt even when it is not the full name.
 
-## 9. Limitations and next steps
+## 9. A second engine: PaddleOCR
+
+Tesseract is a printed-text engine and misses handwriting entirely, so a second
+local engine was tried: PaddleOCR, which runs offline like Tesseract and needs no
+account or key (`OCR_PROVIDER=paddle`, adapter in `expense/ocr_paddle.py`).
+
+Getting it to run on this laptop needed three environment flags, because
+PaddlePaddle 3.3.1 crashes on CPU-only Windows in its oneDNN path
+(`ConvertPirAttribute2RuntimeAttribute not support`): `FLAGS_enable_pir_api=0`,
+`FLAGS_use_mkldnn=0`, `PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True`, and
+`enable_mkldnn=False` on the engine.
+
+Spot checks looked promising: the printed Selvi Mess bill returned the correct
+date, amount and GSTIN, and the handwritten coffee-and-vada slip returned `50`
+and the words `Coffee vada` — the first time any engine read a handwritten
+amount.
+
+Speed is the problem. The same printed photo that Tesseract reads in about
+1–2 seconds (5.6 s including Python startup) took **206 s** with PaddleOCR, a
+factor of roughly 40. A full 14-bill scan was still running after 50 minutes and
+was stopped. At three minutes per bill, an HR reviewer cannot use it in a queue.
+
+Decision: **Tesseract stays the default.** PaddleOCR remains available as an
+opt-in engine for handwritten slips on better hardware, and none of the accuracy
+percentages in this report come from it. Before judging its accuracy, retry with
+the mobile detection/recognition models (`PP-OCRv6_mobile_*`) or a GPU; the
+medium models are simply too heavy for this CPU.
+
+## 10. Limitations and next steps
 
 Done since the first draft:
 

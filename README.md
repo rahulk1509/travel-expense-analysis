@@ -87,8 +87,8 @@ Two local engines are available:
 
 | Provider | How to use | Notes |
 | --- | --- | --- |
-| Tesseract | default | Small install, fast, weaker on handwriting |
-| PaddleOCR | `OCR_PROVIDER=paddle` | Optional, better on printed bills, needs the extra deps |
+| Tesseract | default | Small install, fast (1–2 s per photo), weaker on handwriting |
+| PaddleOCR | `OCR_PROVIDER=paddle` | Optional, reads some handwriting, ~3.4 min per bill on this CPU |
 
 ```powershell
 pip install -r requirements-paddle.txt
