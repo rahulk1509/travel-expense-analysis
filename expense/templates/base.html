@@ -32,6 +32,8 @@
            class="{% if request.resolver_match.url_name == 'dashboard' %}active{% endif %}">Dashboard</a>
         <a href="{% url 'claim_list' %}"
            class="{% if request.resolver_match.url_name == 'claim_list' or request.resolver_match.url_name == 'claim_detail' or request.resolver_match.url_name == 'bill_edit' %}active{% endif %}">Claims</a>
+        <a href="{% url 'claim_create' %}"
+           class="{% if request.resolver_match.url_name == 'claim_create' %}active{% endif %}">New claim</a>
         <a href="{% url 'upload_bill' %}"
            class="{% if request.resolver_match.url_name == 'upload_bill' %}active{% endif %}">Upload bill</a>
       </nav>

@@ -13,6 +13,7 @@
   </div>
 </div>
 
+{% if has_claims %}
 <form class="form card upload-form" method="post" enctype="multipart/form-data">
   {% csrf_token %}
   <div class="card-body">
@@ -90,4 +91,14 @@
     </div>
   </div>
 </form>
+{% else %}
+  <div class="card">
+    <div class="card-body empty-state">
+      You need a claim before you can upload a bill.
+      <div class="actions" style="justify-content: center; margin-top: 14px;">
+        <a class="btn btn-primary" href="{% url 'claim_create' %}">Create the first claim</a>
+      </div>
+    </div>
+  </div>
+{% endif %}
 {% endblock %}

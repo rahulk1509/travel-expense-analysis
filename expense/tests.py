@@ -883,6 +883,107 @@ class ClaimCheckTests(TestCase):
         self.assertFalse(Flag.objects.filter(bill=bill).exists())
     
 @override_settings(MEDIA_ROOT=TEMP_MEDIA)
+class ClaimCreateTests(TestCase):
+    """Opening a claim inside the app, without Django admin."""
+
+    def data(self, **extra):
+        data = {
+            "employee_code": "EMP-100",
+            "employee_name": "New Person",
+            "phone": "9876543210",
+            "email": "new@example.com",
+            "department": "Sales",
+            "grade": "M2",
+            "source": "Chennai",
+            "city": "Mumbai",
+            "start_date": "2026-11-04",
+            "end_date": "2026-11-05",
+            "advance_amount": "0",
+        }
+        data.update(extra)
+        return data
+
+    # Proves the form is reachable from the app, not only from admin
+    def test_page_opens(self):
+        response = self.client.get(reverse("claim_create"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "New claim")
+
+    # Proves one submission creates the employee, the trip and the claim, then
+    # lands on the claim so the first bill can be added
+    def test_valid_form_creates_employee_trip_and_claim(self):
+        response = self.client.post(reverse("claim_create"), self.data())
+        claim = Claim.objects.get()
+        self.assertRedirects(
+            response, reverse("claim_detail", args=[claim.id])
+        )
+        self.assertEqual(claim.trip.employee.employee_code, "EMP-100")
+        self.assertEqual(claim.trip.employee.name, "New Person")
+        self.assertEqual(claim.trip.city, "Mumbai")
+        self.assertEqual(claim.status, Claim.Status.SUBMITTED)
+        self.assertEqual(claim.trip.nights, 1)
+
+    # Proves an existing employee code adds a second claim instead of failing
+    # on the unique employee_code or creating a duplicate person
+    def test_existing_code_reuses_the_employee(self):
+        self.client.post(reverse("claim_create"), self.data())
+        self.client.post(
+            reverse("claim_create"),
+            self.data(employee_name="Renamed Person", start_date="2026-12-01",
+                      end_date="2026-12-02"),
+        )
+        self.assertEqual(Employee.objects.count(), 1)
+        self.assertEqual(Trip.objects.count(), 2)
+        self.assertEqual(Claim.objects.count(), 2)
+        self.assertEqual(Employee.objects.get().name, "Renamed Person")
+
+    # Proves a reversed trip is rejected before anything is written
+    def test_reversed_dates_are_rejected(self):
+        response = self.client.post(
+            reverse("claim_create"),
+            self.data(start_date="2026-11-05", end_date="2026-11-03"),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "cannot end before it starts")
+        self.assertEqual(Claim.objects.count(), 0)
+        self.assertEqual(Employee.objects.count(), 0)
+
+    # Proves a phone number that is not 10 digits is rejected
+    def test_bad_phone_is_rejected(self):
+        response = self.client.post(
+            reverse("claim_create"), self.data(phone="12345")
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Claim.objects.count(), 0)
+
+    # Proves the code is normalised, so emp-100 and EMP-100 are the same person
+    def test_code_is_normalised_to_uppercase(self):
+        self.client.post(reverse("claim_create"), self.data(employee_code="emp-100"))
+        self.assertEqual(Employee.objects.get().employee_code, "EMP-100")
+
+    # Proves a blank advance is stored as zero, not None
+    def test_blank_advance_becomes_zero(self):
+        self.client.post(
+            reverse("claim_create"), self.data(advance_amount="")
+        )
+        self.assertEqual(Claim.objects.get().trip.advance_amount, Decimal("0"))
+
+    # Proves "Add a bill" on a claim preselects that claim on the upload form
+    def test_upload_preselects_the_claim(self):
+        self.client.post(reverse("claim_create"), self.data())
+        claim = Claim.objects.get()
+        response = self.client.get(
+            reverse("upload_bill") + f"?claim={claim.id}"
+        )
+        self.assertEqual(str(response.context["form"]["claim"].value()), str(claim.id))
+
+    # Proves the upload page explains what to do first when no claim exists
+    def test_upload_without_a_claim_points_to_claim_creation(self):
+        response = self.client.get(reverse("upload_bill"))
+        self.assertContains(response, "You need a claim before you can upload a bill")
+
+
+@override_settings(MEDIA_ROOT=TEMP_MEDIA)
 class UploadBillOcrTests(TestCase):
     """The upload view: OCR fills empty fields and the checks run."""
 

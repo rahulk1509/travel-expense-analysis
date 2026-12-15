@@ -12,6 +12,7 @@
       Where the money goes, built from every bill on file — not a separate report.
     </p>
   </div>
+  <a class="btn btn-primary" href="{% url 'claim_create' %}">+ New claim</a>
 </div>
 
 <div class="stats">
@@ -32,6 +33,17 @@
     <span class="lbl">Flagged</span>
   </div>
 </div>
+
+{% if not totals.claims %}
+  <div class="card" style="margin-bottom: 24px;">
+    <div class="card-body empty-state">
+      No claims yet. Create a claim, then upload the employee's bills.
+      <div class="actions" style="justify-content: center; margin-top: 14px;">
+        <a class="btn btn-primary" href="{% url 'claim_create' %}">Create the first claim</a>
+      </div>
+    </div>
+  </div>
+{% endif %}
 
 <div class="dash-grid">
   <div class="card">

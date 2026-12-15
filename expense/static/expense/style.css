@@ -471,6 +471,20 @@ input[type="file"] {
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 20px; }
 .form-grid .field-full { grid-column: 1 / -1; }
 
+/* A heading that separates the employee fields from the trip fields on the
+   new-claim form. */
+.form-section {
+  font-family: var(--font-head);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--green-deep);
+  margin: 4px 0 14px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
 /* A checkbox reads as a sentence, not as a field label, so it drops the
    uppercase field styling. */
 .field-check > label {

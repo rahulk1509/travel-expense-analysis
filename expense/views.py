@@ -10,7 +10,7 @@ from .checks import (
     sync_claim_status,
     DECISION_FLAG_TYPES,
 )
-from .forms import BillEditForm, BillForm
+from .forms import BillEditForm, BillForm, ClaimCreateForm
 from .models import Bill, CATEGORY_CHOICES, Claim, MAX_MONEY
 from .ocr import find_amount, find_date, find_gst, guess_vendor, read_bill
 
@@ -38,6 +38,19 @@ def claim_list(request):
     return render(
         request, "expense/claim_list.html", {"claims": claims, "summary": summary}
     )
+
+
+def claim_create(request):
+    """Open a claim without touching Django admin."""
+    if request.method == "POST":
+        form = ClaimCreateForm(request.POST)
+        if form.is_valid():
+            claim = form.save()
+            # Land on the claim so the employee can add the first bill.
+            return redirect("claim_detail", claim_id=claim.id)
+    else:
+        form = ClaimCreateForm()
+    return render(request, "expense/claim_create.html", {"form": form})
 
 
 def _with_share(rows, key):
@@ -170,8 +183,18 @@ def upload_bill(request):
             # the policy check made of the bill they just added.
             return redirect("claim_detail", claim_id=bill.claim_id)
     else:
-        form = BillForm()
-    return render(request, "expense/upload_bill.html", {"form": form})
+        # "Add a bill" on a claim links here with ?claim=<id>, so the claim is
+        # already chosen instead of asking the employee to pick it again.
+        initial = {}
+        claim_id = request.GET.get("claim")
+        if claim_id and claim_id.isdigit():
+            initial["claim"] = claim_id
+        form = BillForm(initial=initial)
+    return render(
+        request,
+        "expense/upload_bill.html",
+        {"form": form, "has_claims": Claim.objects.exists()},
+    )
 
 def bill_edit(request, bill_id):
     """Correct a bill the OCR read wrongly, then recheck its claim."""

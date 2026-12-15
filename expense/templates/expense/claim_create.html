@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+
+{% block title %}New claim{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1 class="page-title">New <span class="accent">claim</span></h1>
+    <div class="rule"></div>
+    <p class="page-meta">
+      Who travelled, where, and when. The grade and city decide the policy limits.
+    </p>
+  </div>
+</div>
+
+<form class="form card" method="post">
+  {% csrf_token %}
+  <div class="card-body">
+    {% if form.non_field_errors %}
+      <ul class="errorlist">{{ form.non_field_errors }}</ul>
+    {% endif %}
+
+    <h3 class="form-section">1. Employee</h3>
+    <div class="form-grid">
+      <div class="field">
+        <label for="{{ form.employee_code.id_for_label }}">Employee code</label>
+        {{ form.employee_code }}
+        <span class="helptext">{{ form.employee_code.help_text }}</span>
+        {{ form.employee_code.errors }}
+      </div>
+      <div class="field">
+        <label for="{{ form.employee_name.id_for_label }}">Employee name</label>
+        {{ form.employee_name }}
+        {{ form.employee_name.errors }}
+      </div>
+      <div class="field">
+        <label for="{{ form.phone.id_for_label }}">Phone</label>
+        {{ form.phone }}
+        {{ form.phone.errors }}
+      </div>
+      <div class="field">
+        <label for="{{ form.email.id_for_label }}">Email</label>
+        {{ form.email }}
+        {{ form.email.errors }}
+      </div>
+      <div class="field">
+        <label for="{{ form.department.id_for_label }}">Department</label>
+        {{ form.department }}
+        {{ form.department.errors }}
+      </div>
+      <div class="field">
+        <label for="{{ form.grade.id_for_label }}">Grade</label>
+        {{ form.grade }}
+        <span class="helptext">{{ form.grade.help_text }}</span>
+        {{ form.grade.errors }}
+      </div>
+    </div>
+
+    <h3 class="form-section">2. Trip</h3>
+    <div class="form-grid">
+      <div class="field">
+        <label for="{{ form.source.id_for_label }}">Travelled from</label>
+        {{ form.source }}
+        {{ form.source.errors }}
+      </div>
+      <div class="field">
+        <label for="{{ form.city.id_for_label }}">Travelled to</label>
+        {{ form.city }}
+        <span class="helptext">{{ form.city.help_text }}</span>
+        {{ form.city.errors }}
+      </div>
+      <div class="field">
+        <label for="{{ form.start_date.id_for_label }}">Start date</label>
+        {{ form.start_date }}
+        {{ form.start_date.errors }}
+      </div>
+      <div class="field">
+        <label for="{{ form.end_date.id_for_label }}">End date</label>
+        {{ form.end_date }}
+        {{ form.end_date.errors }}
+      </div>
+      <div class="field">
+        <label for="{{ form.advance_amount.id_for_label }}">Advance paid (₹)</label>
+        {{ form.advance_amount }}
+        <span class="helptext">{{ form.advance_amount.help_text }}</span>
+        {{ form.advance_amount.errors }}
+      </div>
+    </div>
+
+    <div class="actions" style="margin-top: 6px;">
+      <button type="submit" class="btn btn-primary btn-lg">Create claim</button>
+      <a class="btn btn-lg" href="{% url 'claim_list' %}">Cancel</a>
+    </div>
+  </div>
+</form>
+{% endblock %}

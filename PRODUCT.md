@@ -29,7 +29,7 @@ The rulebook is data, not code. HR configures limits per **grade × city × cate
 - The trip city selects the limit; bill dates outside the trip window are flagged.
 - Employees are graded M1–M3; grade decides the limit.
 - Categories: travel, hotel, food, local transport.
-- Bills arrive as photos or PDFs, taken informally on site, often poor quality.
+- Bills arrive as phone photos (JPG, PNG or WebP, 10 MB max), taken informally on site, often poor quality.
 - HR owns the policy numbers and edits them in Django admin.
 
 ## Capabilities and Constraints
@@ -43,11 +43,11 @@ The rulebook is data, not code. HR configures limits per **grade × city × cate
 
 ## Evidence on Hand
 
-- `docs/accuracy_report.md` — measured OCR accuracy on 30 SROIE receipts (Malaysian retail receipts, *not* Indian hotel bills): date 86.7%, amount 50.0%, vendor 20.0% in image mode.
+- `docs/accuracy_report.md` — measured OCR accuracy on 30 SROIE receipts (Malaysian retail receipts, *not* Indian hotel bills): date 86.7%, amount 50.0%, vendor 20.0% in image mode; plus 14 real Indian bills (10 printed, 4 handwritten) supplied by the mentor.
 - `scripts/accuracy.py` with saved runs in `scripts/accuracy_text.txt` and `scripts/accuracy_image.txt`.
-- `sample_bill.jpg` — one local bill image.
+- `mentor_bills/` — the 14 real bill photos, kept local (not committed).
 
-Absent, and must not be invented in copy or UI: any accuracy figure for **Indian hotel bills**, any GSTIN accuracy number, customer names, testimonials, or time-savings claims. The report's own next step is to label 10–15 real Indian hotel bills before quoting any number.
+Absent, and must not be invented in copy or UI: any accuracy figure beyond the small 14-bill sample, any GSTIN accuracy number, customer names, testimonials, or time-savings claims. The report's own next step is to label 10–15 real Indian hotel bills before quoting any number.
 
 ## Product Principles
 

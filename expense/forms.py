@@ -1,7 +1,99 @@
 from django import forms
+from django.core.validators import RegexValidator
+from django.db import transaction
 
-from .models import Bill
+from .models import Bill, Claim, Employee, GRADE_CHOICES, Trip
 from .ocr import GSTIN_RE
+
+
+class ClaimCreateForm(forms.Form):
+    """Open a claim in one form: the employee, the trip and the claim.
+
+    Before this form the only way in was Django admin, which made the workflow
+    invisible. The three records are still separate in the database; this just
+    creates them in the order the foreign keys require.
+    """
+
+    employee_code = forms.CharField(
+        max_length=20,
+        help_text=(
+            "An existing code adds this claim to that employee; a new code "
+            "creates the employee."
+        ),
+    )
+    employee_name = forms.CharField(max_length=100, label="Employee name")
+    phone = forms.CharField(
+        max_length=10,
+        validators=[
+            RegexValidator(r"^\d{10}$", "Enter a 10-digit phone number.")
+        ],
+    )
+    email = forms.EmailField()
+    department = forms.CharField(max_length=50)
+    grade = forms.ChoiceField(
+        choices=GRADE_CHOICES,
+        help_text="M1 is Level 2, M2 is Level 3, M3 is Level 4 in the policy.",
+    )
+
+    source = forms.CharField(max_length=100, label="Travelled from")
+    city = forms.CharField(
+        max_length=100,
+        label="Travelled to",
+        help_text="The city sets the policy tier (A, B or C).",
+    )
+    start_date = forms.DateField(
+        widget=forms.DateInput(attrs={"type": "date"})
+    )
+    end_date = forms.DateField(
+        widget=forms.DateInput(attrs={"type": "date"})
+    )
+    advance_amount = forms.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        min_value=0,
+        initial=0,
+        required=False,
+        label="Advance paid (₹)",
+        help_text="Money already given to the employee for this trip.",
+    )
+
+    def clean_employee_code(self):
+        # Codes are identifiers, so trim and standardise the case. Otherwise
+        # "emp-001" and "EMP-001" would create two employees for one person.
+        return self.cleaned_data["employee_code"].strip().upper()
+
+    def clean(self):
+        data = super().clean()
+        start = data.get("start_date")
+        end = data.get("end_date")
+        if start and end and end < start:
+            self.add_error("end_date", "The trip cannot end before it starts.")
+        return data
+
+    def save(self):
+        data = self.cleaned_data
+        with transaction.atomic():
+            # update_or_create: a second trip for the same employee reuses the
+            # record instead of failing on the unique employee_code.
+            employee, _created = Employee.objects.update_or_create(
+                employee_code=data["employee_code"],
+                defaults={
+                    "name": data["employee_name"],
+                    "phone": data["phone"],
+                    "email": data["email"],
+                    "department": data["department"],
+                    "grade": data["grade"],
+                },
+            )
+            trip = Trip.objects.create(
+                employee=employee,
+                source=data["source"],
+                city=data["city"],
+                start_date=data["start_date"],
+                end_date=data["end_date"],
+                advance_amount=data.get("advance_amount") or 0,
+            )
+            return Claim.objects.create(trip=trip)
 
 
 class BillForm(forms.ModelForm):

@@ -40,6 +40,10 @@
       <span class="v">{{ bills|length }}</span>
     </div>
   </div>
+
+  <div class="actions" style="margin-top: 14px;">
+    <a class="btn btn-sm btn-primary" href="{% url 'upload_bill' %}?claim={{ claim.id }}">+ Add a bill</a>
+  </div>
 </div>
 
 <div class="detail-grid">

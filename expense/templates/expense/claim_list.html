@@ -9,6 +9,7 @@
     <div class="rule"></div>
     <p class="page-meta">Every submitted claim, with the policy check already run.</p>
   </div>
+  <a class="btn btn-primary" href="{% url 'claim_create' %}">+ New claim</a>
 </div>
 
 <div class="stats">
@@ -58,7 +59,7 @@
         {% empty %}
           <tr>
             <td colspan="5" class="empty">
-              No claims yet. <a href="{% url 'upload_bill' %}">Upload the first bill</a>.
+              No claims yet. <a href="{% url 'claim_create' %}">Create the first claim</a>, then upload its bills.
             </td>
           </tr>
         {% endfor %}

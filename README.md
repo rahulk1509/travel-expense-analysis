@@ -8,7 +8,7 @@ Built for **Leapgreen Energy** as a one-month internship project.
 
 ## What it does
 
-1. An employee uploads bill photos against a trip.
+1. An employee opens a claim for a trip, then uploads bill photos against it.
 2. OCR reads the bill date, amount, vendor, GSTIN and GST, and fills only the
    fields the employee left blank — anything typed by hand always wins.
 3. The bill is compared with the policy limit for the employee's grade, the
@@ -18,6 +18,29 @@ Built for **Leapgreen Energy** as a one-month internship project.
    query.
 5. HR sees the claim, its flags and the settlement amount, then approves,
    rejects or queries it in one click.
+
+## Workflow
+
+```
+  EMPLOYEE                         APP                         HR
+  ────────                         ───                         ──
+  New claim        →   policy check runs on upload   →   read flags
+  (employee,           (no bills = nothing to judge)      │
+   trip, dates)                                             │
+       │                                                    │
+       └── Upload bill photos ──────────────────────────────┘
+                                                       Approve / Reject / Query
+```
+
+1. **Open a claim** — `/claims/new/`. One form creates the employee, the trip and
+   the claim. Grade and city decide which policy limits apply.
+2. **Upload bills** — `/upload/` (or **+ Add a bill** on the claim). OCR fills the
+   blank fields and the policy check runs immediately.
+3. **Decide** — `/claims/<id>/`. Every bill, every flag with its reason, and the
+   settlement, with Approve / Send query / Reject in one click.
+
+A claim with no bills says **"No bills to check yet"**, not "within policy":
+nothing has been judged until a bill exists.
 
 Bills are read **on this machine only**. No bill, image or OCR text is sent to
 any online service.
@@ -37,7 +60,12 @@ pip install -r requirements.txt
 # 3. Database
 .\venv\Scripts\python manage.py migrate
 .\venv\Scripts\python manage.py shell -c "exec(open('scripts/seed_policy.py').read())"
+
+# Optional: ready-made demo claims C-20 to C-28 for a walkthrough
 .\venv\Scripts\python manage.py shell -c "exec(open('scripts/demo_seed.py').read())"
+
+# ...or start blank: wipes bills/claims and leaves one empty claim C-1
+.\venv\Scripts\python manage.py shell -c "exec(open('scripts/reset_data.py').read())"
 
 # 4. Run
 .\venv\Scripts\python manage.py runserver 8000
@@ -51,6 +79,7 @@ Open <http://127.0.0.1:8000/>.
 | --- | --- |
 | `/` | Dashboard: claim counts by status, flagged bills, money totals |
 | `/claims/` | All claims, with their flags and settlement |
+| `/claims/new/` | Open a claim: employee, trip and dates in one form |
 | `/upload/` | Phone-friendly upload form — pick a trip, take or choose a JPG/PNG/WebP photo (10 MB max) |
 | `/claims/<id>/` | One claim: every bill, its flags with reasons, the decision panel |
 | `/claims/<id>/review/` | Approve / reject / query action |
@@ -125,9 +154,10 @@ honestly.
 .\venv\Scripts\python manage.py test expense
 ```
 
-128 tests cover the policy engine (limits, nights, tax exclusion, per-day
+137 tests cover the policy engine (limits, nights, tax exclusion, per-day
 sums, missing limits), OCR parsing (dates, amounts, GSTIN, handwriting
-fallbacks), the upload form, the review actions and the OCR provider switch.
+fallbacks), the claim and upload forms, the review actions and the OCR provider
+switch.
 
 ## Layout
 
@@ -137,8 +167,8 @@ expense/            the app
   checks.py         policy engine — turns bills into flags and a settlement
   ocr.py            OCR entry point, parsing rules, provider switch
   ocr_paddle.py     optional PaddleOCR adapter
-  views.py          dashboard, list, upload, detail, review, bill edit
-  tests.py          the 128 tests
+  views.py          dashboard, claims, new claim, upload, detail, review, edit
+  tests.py          the 137 tests
 expense_project/    settings and root URLs
 scripts/            seed_policy, demo_seed, scan_bills, accuracy
 docs/               accuracy report and raw OCR readings
