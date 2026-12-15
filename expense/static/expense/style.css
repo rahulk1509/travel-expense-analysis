@@ -274,6 +274,30 @@ table.data .empty { color: var(--muted); text-align: center; padding: 28px 16px;
 /* The amount column stays a single line; the tax it includes is a footnote. */
 .amount-note { display: block; font-size: 11px; color: var(--muted); font-weight: 400; }
 
+/* Bill thumbnails on the claims list: 40px so a row stays scannable, linked
+   to the full photo so HR can verify the amount without opening the claim. */
+.thumbs { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+
+.thumb {
+  display: block;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+  background: #f2f6f3;
+  line-height: 0;
+}
+
+.thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.thumb:hover { border-color: var(--green-solid); box-shadow: 0 0 0 2px var(--green-tint); }
+
+/* Roomier size for the claim page, where each bill gets its own row. */
+.thumb-lg { width: 56px; height: 56px; }
+
+.thumb-none,
+.thumb-more { color: var(--muted); font-size: 12px; }
+
 /* Marks policy-exempt slips without competing with the category name. */
 .tag-small {
   display: inline-block;
@@ -721,6 +745,8 @@ input[type="file"] {
     justify-self: end;
     color: var(--muted);
   }
+  /* Two thumbnails and a "+n" still fit beside the city on a 356px screen. */
+  .claims-table .thumb { width: 32px; height: 32px; }
   table.data.claims-table td.empty { grid-column: 1 / -1; text-align: left; }
 
   /* On a phone the upload form is taller than the screen, so the submit

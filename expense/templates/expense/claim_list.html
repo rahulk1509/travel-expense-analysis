@@ -44,7 +44,7 @@
           <th>Employee</th>
           <th>City</th>
           <th>Status</th>
-          <th class="num">Bills</th>
+          <th>Bills</th>
         </tr>
       </thead>
       <tbody>
@@ -54,7 +54,31 @@
             <td>{{ claim.trip.employee.name }}</td>
             <td>{{ claim.trip.city }}</td>
             <td><span class="badge badge-{{ claim.status }}">{{ claim.get_status_display }}</span></td>
-            <td class="num">{{ claim.bill_set.all|length }}</td>
+            {% comment %}
+              A photo small enough to scan, big enough to recognise a bill by
+              shape. Clicking opens the full image so HR can verify without
+              opening the claim. The slice reads the already-prefetched bills,
+              so this adds no queries.
+            {% endcomment %}
+            <td class="bill-cell">
+              <div class="thumbs">
+                {% for bill in claim.bill_set.all|slice:":3" %}
+                  {% if bill.file %}
+                    <a class="thumb" href="{{ bill.file.url }}" target="_blank" rel="noopener"
+                       title="{{ bill.get_category_display }}{% if bill.bill_date %} · {{ bill.bill_date|date:"d M Y" }}{% endif %} — open the photo">
+                      <img src="{{ bill.file.url }}"
+                           alt="{{ bill.get_category_display }} bill photo"
+                           width="40" height="40" loading="lazy" decoding="async">
+                    </a>
+                  {% endif %}
+                {% empty %}
+                  <span class="thumb-none">—</span>
+                {% endfor %}
+                {% if claim.bill_set.all|length > 3 %}
+                  <span class="thumb-more">+{{ claim.bill_set.all|length|add:"-3" }}</span>
+                {% endif %}
+              </div>
+            </td>
           </tr>
         {% empty %}
           <tr>
