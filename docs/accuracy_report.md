@@ -53,6 +53,11 @@ failures per field.
 Full output is saved by the script in `scripts/accuracy_text.txt` and
 `scripts/accuracy_image.txt`.
 
+> The vendor row measures the first-line rule that was in use on 4 December. It
+> was replaced on 15 December with a line-scoring rule (section 8.5); the vendor
+> figure has not been re-measured on SROIE because the dataset is no longer on
+> this laptop. The date and amount rows are unaffected by that change.
+
 ## 5. What was fixed
 
 ### 5.1 Amount (6.7% → 93.3% in text mode)
@@ -95,13 +100,17 @@ Three problems, three fixes:
 3. Check-in and check-out lines are skipped before any search, so a hotel
    check-in date is never mistaken for the bill date.
 
-### 5.3 Vendor (unchanged, 60.0% in text mode)
+### 5.3 Vendor (first-line rule, 60.0% in text mode)
 
-The vendor is still the first non-empty line of the text. It was measured but not
-changed: the first line is the letterhead on most invoices, so the rule is kept
-simple on purpose. On SROIE receipts the first line is often a customer name or
-`TAX INVOICE`, which is the main reason this score is low. Whether the first line
-is the hotel name on Indian hotel bills is **not yet measured**.
+At the time of this measurement the vendor was the first non-empty line of the
+text. It was measured but not changed: the first line is the letterhead on most
+invoices, so the rule was kept simple on purpose. On SROIE receipts that line is
+often a customer name or `TAX INVOICE`, which is the main reason this score is
+low.
+
+That rule was replaced on **15 December 2026** by the line-scoring rule measured
+in section 8.5. The vendor row in section 4 predates the change; date and amount
+are untouched by it.
 
 ## 6. Remaining failures
 
@@ -157,7 +166,7 @@ change can read them (section 8.3).
 | Date | 5/10 (50%) | **7/10 (70%)** | `04-Nov-2026` was not in the date formats |
 | Amount | 2/10 (20%) | **8/10 (80%)** | label variants and unlabelled totals |
 | GSTIN | 1/9 (11%) | **5/9 (56%)** | character confusion, supplier vs customer |
-| Vendor | 0/10 (0%) | 0/10 (0%) | not changed; first line is often letterhead noise |
+| Vendor | 0/10 (0%) | **1/10 (10%)** | line-scoring rule, 15 December: section 8.5 |
 
 The GSTIN column has 9 instead of 10 because one printed bill (Hotel Archana)
 carries no GSTIN at all.
@@ -215,13 +224,30 @@ the right tool, and the policy says a receipt is not required.
 All six are image-quality problems (glare, skew, low contrast, thermal paper),
 not rule problems. The next step is preprocessing before OCR, not more regex.
 
-### 8.5 Vendor: 0/10 exact, and why it is still usable
+### 8.5 Vendor: 1/10 exact, and why it stays a suggestion
 
-The vendor is the first non-empty line, which on these bills is a stray line of
-the letterhead: `MESS*` for Selvi Mess, `Booked from` for the IRCTC ticket.
-Requiring an exact match therefore scores zero. In the form the vendor is a
-suggestion the employee can correct, not an automatic decision; the first line
-is a reasonable prompt even when it is not the full name.
+The first-line rule scored 0/10 on these bills. On a photographed letterhead the
+first OCR line is often a logo fragment: `a` above the Ashoka logo, `MESS*` for
+Selvi Mess, `Booked from` for the IRCTC ticket.
+
+On 15 December that rule was replaced with a line-scoring rule. A line is a
+candidate only if it carries at least three letters, is mostly letters rather
+than digits, and is neither a document title (`Statement of Bills`,
+`TAX INVOICE`) nor an identifier line (`CIN`, `GST No.`, `SINo.`). A line naming a
+kind of business (`HOTEL`, `MESS`, `MART`, `CAFE`…) beats an earlier line without
+one.
+
+Measured on the same ten printed bills: 0/10 exact → **1/10 exact**
+(`KONGU FRESH MART`). Three more are close: `MADRAS HOTEL /[sHok-A PRIVATE LTD.`
+contains the right name, `BURMA KADAL` is one letter from `Burma Kadai`, and
+`MESS*` is part of `Selvi Mess`.
+
+The remaining misses are OCR limits, not rule limits. On the Hotel Ashoka bill the
+logo runs off the left edge of the photo and Tesseract reads `Ashoka` as `Broka`,
+so no line-scoring rule can recover the name.
+
+The vendor therefore stays what the form treats it as: a suggestion the employee
+corrects, never something the policy decision depends on.
 
 ## 9. A second engine: PaddleOCR
 
@@ -268,8 +294,9 @@ Still open:
    six failures that are image quality, not rules; this is where they are won.
 2. **More printed bills.** Ten is enough to guide work, not enough to quote a
    confident percentage. Twenty or thirty would be better.
-3. **Vendor extraction.** Leave it as a suggestion the employee corrects, or
-   replace the first-line rule with a line-scoring rule and measure it.
+3. **Vendor extraction.** Done for the first pass: the first-line rule was
+   replaced with the line-scoring rule and measured (section 8.5, 1/10 exact).
+   The next gain needs better OCR on logos, not another rule.
 4. **Handwriting**, only if the mentor asks for it: Azure Document Intelligence
    `prebuilt-read`, measured against ₹50 / ₹140 / ₹160 / ₹100. It sends bill
    images to a cloud service, which is a data-handling decision for HR.

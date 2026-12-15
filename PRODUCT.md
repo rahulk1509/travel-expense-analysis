@@ -43,7 +43,7 @@ The rulebook is data, not code. HR configures limits per **grade × city × cate
 
 ## Evidence on Hand
 
-- `docs/accuracy_report.md` — measured OCR accuracy on 30 SROIE receipts (Malaysian retail receipts, *not* Indian hotel bills): date 86.7%, amount 50.0%, vendor 20.0% in image mode; plus 14 real Indian bills (10 printed, 4 handwritten) supplied by the mentor.
+- `docs/accuracy_report.md` — measured OCR accuracy on 30 SROIE receipts (Malaysian retail receipts, *not* Indian hotel bills): date 86.7%, amount 50.0%, vendor 20.0% in image mode (first-line rule, since replaced); plus 14 real Indian bills (10 printed, 4 handwritten) supplied by the mentor.
 - `scripts/accuracy.py` with saved runs in `scripts/accuracy_text.txt` and `scripts/accuracy_image.txt`.
 - `mentor_bills/` — the 14 real bill photos, kept local (not committed).
 

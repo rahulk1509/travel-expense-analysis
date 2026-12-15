@@ -339,6 +339,32 @@ class OcrExtractionTests(TestCase):
         text = "\n\nHOTEL TAJ\nRoom 204\nTotal 4000"
         self.assertEqual(guess_vendor(text), "HOTEL TAJ")
 
+    # Proves a one-letter fragment of a logo is not taken for the vendor name,
+    # which is what a photographed letterhead produces ("a" above "Broka...")
+    def test_vendor_skips_a_one_letter_noise_line(self):
+        text = "a\n\nBroka PRIVATE LTD.\nGST No. 33AAACM6041L1ZL"
+        self.assertEqual(guess_vendor(text), "Broka PRIVATE LTD.")
+
+    # Proves the document title is not mistaken for the business that issued it
+    def test_vendor_skips_document_headers(self):
+        text = "Statement of Bills\nASHOKA HOTEL\nTotal 2536.00"
+        self.assertEqual(guess_vendor(text), "ASHOKA HOTEL")
+
+    # Proves a line naming a kind of business beats an earlier company-suffix
+    # line, because the business word is the strongest evidence on the page
+    def test_vendor_prefers_a_business_word_line(self):
+        text = "SRI BALAJI ENTERPRISES\nSRI BALAJI HOTEL\n1,200.00"
+        self.assertEqual(guess_vendor(text), "SRI BALAJI HOTEL")
+
+    # Proves serial numbers and registrations are skipped
+    def test_vendor_skips_identifier_lines(self):
+        text = "SINo. 15737\nCIN : U55101TN1973PTC006323\nCafe Coffee Day"
+        self.assertEqual(guess_vendor(text), "Cafe Coffee Day")
+
+    # Proves a slip with no name still returns a line for the form to show
+    def test_vendor_falls_back_to_the_first_line(self):
+        self.assertIsNotNone(guess_vendor("12/03/18\nRs 50"))
+
     # Proves an amount printed on the line after TOTAL is still found
     def test_amount_on_next_line(self):
         self.assertEqual(find_amount("ROUND TOTAL (RM):\n9.00"), Decimal("9.00"))

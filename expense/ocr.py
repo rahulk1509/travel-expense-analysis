@@ -321,9 +321,63 @@ def guess_category(text):
             return category
     return None
 
+# A document header names the paper, not the business that issued it
+DOCUMENT_HEADER_RE = re.compile(
+    r"\b(?:tax\s+invoice|invoice|statement\s+of\s+bills|bill\s+of\s+supply"
+    r"|cash\s+memo|receipt|duplicate|original|customer\s+copy|proforma)\b",
+    re.IGNORECASE,
+)
+
+# A line carrying one of these is an identifier, a phone number or an address
+LABEL_LINE_RE = re.compile(
+    r"\b(?:cin|gst|gstin|pan|tin|msme|udyam|sl\.?\s*no|phone|email|web"
+    r"|tel|fax|website)\b",
+    re.IGNORECASE,
+)
+
+# Words that say what kind of business this is, so a line carrying one is more
+# likely the shop or hotel name than a line without
+BUSINESS_WORD_RE = re.compile(
+    r"\b(?:hotel|lodge|residency|inn|restaurant|mess|cafe|coffee|canteen"
+    r"|bakery|stores?|mart|supermarket|super\s+market|bazaar|travels"
+    r"|transport|taxi|cabs?|laundry|resort|suites?)\b",
+    re.IGNORECASE,
+)
+
+
+def _letter_count(line):
+    return sum(1 for char in line if char.isalpha())
+
+
+def _looks_like_a_name(line):
+    """True when a line reads like a business name rather than a label.
+
+    The first line of a photographed bill is often OCR noise: a single letter
+    from a logo, or a stray "sino. 15737". A name has words in it.
+    """
+    text = line.strip()
+    if _letter_count(text) < 3:
+        return False
+    # Mostly digits means a serial number, a date or a price
+    if _letter_count(text) < len(text.replace(" ", "")) * 0.5:
+        return False
+    if LABEL_LINE_RE.search(text) or DOCUMENT_HEADER_RE.search(text):
+        return False
+    return True
+
+
 def guess_vendor(text):
-    # First non-empty line is usually the hotel or shop name
-    for line in text.splitlines():
-        if line.strip():
-            return line.strip()
-    return None
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+
+    # 1. a line that names the kind of business, e.g. "ASHOKA HOTEL"
+    for line in lines:
+        if BUSINESS_WORD_RE.search(line) and _looks_like_a_name(line):
+            return line
+
+    # 2. otherwise the first line that reads like a name, not a label
+    for line in lines:
+        if _looks_like_a_name(line):
+            return line
+
+    # 3. nothing name-like (a handwritten slip): the first line is all we have
+    return lines[0] if lines else None

@@ -131,9 +131,10 @@ $env:OCR_PROVIDER="paddle"
 Measured on the 14 real bills supplied by the mentor (10 printed, 4 handwritten
 slips), Tesseract improved from date 50% / amount 20% / GSTIN 11% / vendor 0%
 to date 70% / amount 80% / GSTIN 56% / vendor 0% after the parsing fixes in
-`expense/ocr.py`. Full before/after, the fixes, the GSTIN trap and the
-remaining failures are in `docs/accuracy_report.md` (section 8). Raw
-per-bill values are in `docs/sample_bill_reads.csv`.
+`expense/ocr.py`. The vendor rule was replaced afterwards and now names 1 of the
+10 printed bills exactly (section 8.5). Full before/after, the fixes, the GSTIN
+trap and the remaining failures are in `docs/accuracy_report.md` (section 8).
+Raw per-bill values are in `docs/sample_bill_reads.csv`.
 
 Re-measure at any time:
 
@@ -181,4 +182,6 @@ docs/               accuracy report and raw OCR readings
 - SQLite and the Django dev server — suitable for one HR reviewer, not a team.
 - Handwriting is still the weakest case; the four handwritten slips are read
   for amount but not reliably for date.
-- Vendor names are not extracted, so nothing checks vendor against the trip.
+- Vendor names are read from the letterhead and often come out wrong (`Broka`
+  for a clipped `Ashoka` logo), so the form shows them as a suggestion and
+  nothing checks vendor against the trip.
