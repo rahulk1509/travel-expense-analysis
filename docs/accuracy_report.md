@@ -210,19 +210,22 @@ porter charges do not need receipts."* These are entered manually, with the
 `no_receipt_needed` option so the claim is not flagged "unclear". OCR is not
 the right tool, and the policy says a receipt is not required.
 
-### 8.4 Remaining printed-bill failures
+### 8.4 Current printed-bill failures (21 December 2026)
 
 | Bill | Field | What happened |
 |------|-------|---------------|
-| Kongu Fresh Mart (second) | date, amount | The date row and `GRAND TOTAL` line were both destroyed by glare; OCR read `20.00` as `90,00`, so the fallback picked 90.00 |
-| Madras Hotel | date | The `Date` line was unreadable; the fallback found the check-in date `01/11/2026` first |
-| Hotel Archana | date | The date line was not detected at all |
-| Kongu Mess | GSTIN | Only 14 of the 15 characters were detected |
-| Appathaa | GSTIN | A slash was read where `7` should be, and `7` where `5` should be |
-| Kongu Fresh Mart (both) | GSTIN | The state code was read as `22` instead of `33` |
+| IRCTC | date | OCR returned 3 November instead of 4 November. |
+| Kongu Fresh Mart (second) | date, amount | OCR returned 9 November and ₹1 instead of 3 November and ₹20. |
+| Madras Hotel | date | OCR returned 3 November instead of the bill date, 4 November. |
+| Hotel Archana | date | The bill date was not detected. |
+| Burma Kadai | amount | OCR returned ₹749 instead of ₹824. |
+| Appathaa, Kongu Mess, Kongu Fresh Mart (first), Burma Kadai | GSTIN | The format/checksum validation rejected the misread or incomplete value. |
 
-All six are image-quality problems (glare, skew, low contrast, thermal paper),
-not rule problems. The next step is preprocessing before OCR, not more regex.
+These are the failures in the latest `sample_bill_reads.csv`. EXIF orientation,
+grayscale/upscale/CLAHE preprocessing, PDF text extraction, and advisory
+heuristics are now implemented. On this 10-bill printed sample, preprocessing
+did not change aggregate scores: date 7/10, amount 8/10, GSTIN 5/9, vendor
+1/10. More labelled examples are needed before claiming an accuracy gain.
 
 ### 8.5 Vendor: 1/10 exact, and why it stays a suggestion
 
@@ -289,14 +292,16 @@ Done since the first draft:
 
 Still open:
 
-1. **Preprocessing before OCR.** Upscale, grayscale, autocontrast and one
-   `--psm` setting, measured on the same ten printed bills. Section 8.4 lists
-   six failures that are image quality, not rules; this is where they are won.
-2. **More printed bills.** Ten is enough to guide work, not enough to quote a
+1. **More printed bills.** Ten is enough to guide work, not enough to quote a
    confident percentage. Twenty or thirty would be better.
-3. **Vendor extraction.** Done for the first pass: the first-line rule was
+2. **Vendor extraction.** Done for the first pass: the first-line rule was
    replaced with the line-scoring rule and measured (section 8.5, 1/10 exact).
    The next gain needs better OCR on logos, not another rule.
-4. **Handwriting**, only if the mentor asks for it: Azure Document Intelligence
+3. **Handwriting**, only if the mentor asks for it: Azure Document Intelligence
    `prebuilt-read`, measured against ₹50 / ₹140 / ₹160 / ₹100. It sends bill
    images to a cloud service, which is a data-handling decision for HR.
+
+Implemented since the previous report: EXIF/OpenCV preprocessing, selectable
+PDF text extraction before OCR, and blur/PDF metadata checks stored as
+advisory-only notes. The current sample shows no aggregate accuracy gain from
+preprocessing.

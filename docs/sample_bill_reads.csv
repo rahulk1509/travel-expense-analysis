@@ -1,15 +1,15 @@
-file,kind,ocr_date,ocr_amount,ocr_vendor,ocr_gst,ocr_category,true_date,true_amount,true_vendor,true_gst
-WhatsApp Image 2026-12-10 at 10.21.50 AM (1).jpeg,handwritten,,,,,,2026-11-05,50,Coffee & vada,
-WhatsApp Image 2026-12-10 at 10.21.50 AM (2).jpeg,handwritten,,,,,,2026-11-05,140,Water bottle & juices,
-WhatsApp Image 2026-12-10 at 10.21.50 AM (3).jpeg,handwritten,,,,,,2026-11-05,160,Juices & ice cream,
-WhatsApp Image 2026-12-10 at 10.21.50 AM (4).jpeg,printed,2026-11-05,1046.00,"sy,",,travel,2026-11-05,1046.00,Appathaa Samayall,33ACBFA2575R1Z3
-WhatsApp Image 2026-12-10 at 10.21.50 AM (5).jpeg,printed,2026-11-01,990.00,MESS*,33AFWPP6776P2Z4,,2026-11-01,990.00,Selvi Mess,33AFWPP6776P2Z4
-WhatsApp Image 2026-12-10 at 10.21.50 AM (6).jpeg,printed,2026-11-03,1166.00,Kong aS \ of,,food,2026-11-03,1166.00,Kongu Mess,33AAJFK6348L1ZY
-WhatsApp Image 2026-12-10 at 10.21.50 AM (7).jpeg,printed,2026-11-03,20.00,"~ AQUAFINA iL l 20,00",22ARAFK9143K1Z8,,2026-11-03,20.00,Kongu Fresh Mart,33ABAFK9143K1Z8
-WhatsApp Image 2026-12-10 at 10.21.50 AM.jpeg,printed,2026-11-04,2536.00,a,33AAACM6041L1ZL,hotel,2026-11-04,2536.00,Hotel Ashoka,33AAACM6041L1ZL
-WhatsApp Image 2026-12-10 at 10.21.51 AM (1).jpeg,printed,2026-11-04,1569.05,Booked from,07AAAGM0289C1ZL,travel,2026-11-04,1569.05,IRCTC,07AAAGM0289C1ZL
-WhatsApp Image 2026-12-10 at 10.21.51 AM (2).jpeg,printed,,90.00,eK way ARAWAAA AAP,,,2026-11-03,20.00,Kongu Fresh Mart,33ABAFK9143K1Z8
-WhatsApp Image 2026-12-10 at 10.21.51 AM (3).jpeg,printed,2026-11-01,8741.00,MADRAS HOTEL /[sHok-A PRIVATE LTD.,33AAACM6041L1ZL,hotel,2026-11-04,8741.00,Madras Hotel,33AAACM6041L1ZL
-WhatsApp Image 2026-12-10 at 10.21.51 AM (4).jpeg,printed,,110.00,Sal ee,,,2026-11-04,110.00,Hotel Archana,
-WhatsApp Image 2026-12-10 at 10.21.51 AM.jpeg,handwritten,,,em,,,2026-11-04,100,"Auto fare, Hotel Ashoka to Egmore",
-WhatsApp Image 2026-12-10 at 10.21.52 AM.jpeg,printed,2026-11-04,745.00,BURMA KADAL,33ABAPV3475F1Z0,,2026-11-04,824.00,Burma Kadai,33ABAPV3475F1Z0
+file,provider,kind,ocr_date,ocr_amount,ocr_vendor,ocr_gst,ocr_category,true_date,true_amount,true_vendor,true_gst
+bill_01.jpeg,tesseract,handwritten,,,,,,2026-11-05,50,Coffee & vada,
+bill_02.jpeg,tesseract,handwritten,,,,,,2026-11-05,140,Water bottle & juices,
+bill_03.jpeg,tesseract,handwritten,,,,,,2026-11-05,160,Juices & ice cream,
+bill_04.jpeg,tesseract,printed,2026-11-05,1046.00,Appathaa,,travel,2026-11-05,1046.00,Appathaa Samayall,33ACBFA2575R1Z3
+bill_05.jpeg,tesseract,printed,2026-11-01,990.00,A MESS*,33AFWPP6776P2Z4,food,2026-11-01,990.00,Selvi Mess,33AFWPP6776P2Z4
+bill_06.jpeg,tesseract,printed,2026-11-03,1166.00,Kongv Mess \ of,,food,2026-11-03,1166.00,Kongu Mess,33AAJFK6348L1ZY
+bill_07.jpeg,tesseract,printed,2026-11-03,20.00,KONGU FRESH MART i,,,2026-11-03,20.00,Kongu Fresh Mart,33ABAFK9143K1Z8
+bill_08.jpeg,tesseract,printed,2026-11-04,2536.00,By OkA PRIVATE LTD.,33AAACM6041L1ZL,hotel,2026-11-04,2536.00,Hotel Ashoka,33AAACM6041L1ZL
+bill_09.jpeg,tesseract,printed,2026-11-03,1569.05,Electronic Reservation Slip (ERS)-Normal User,07AAAGM0289C1ZL,travel,2026-11-04,1569.05,IRCTC,07AAAGM0289C1ZL
+bill_10.jpeg,tesseract,printed,2026-11-09,1,KONGU FRESH MART,33ABAFK9143K1Z8,,2026-11-03,20.00,Kongu Fresh Mart,33ABAFK9143K1Z8
+bill_11.jpeg,tesseract,printed,2026-11-04,8741,soe,33AAACM6041L1ZL,hotel,2026-11-04,8741.00,Madras Hotel,33AAACM6041L1ZL
+bill_12.jpeg,tesseract,printed,,110.00,L RRUHE,,,2026-11-04,110.00,Hotel Archana,
+bill_13.jpeg,tesseract,handwritten,,,Me ao™,,,2026-11-04,100,"Auto fare, Hotel Ashoka to Egmore",
+bill_14.jpeg,tesseract,printed,2026-11-04,749.00,BURMA KADAL,,,2026-11-04,824.00,Burma Kadai,33ABAPV3475F1Z0
