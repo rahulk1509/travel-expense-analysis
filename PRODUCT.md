@@ -10,7 +10,7 @@ web
 
 Two equal users:
 
-- **Employees on field visits** — upload photos of travel bills against a trip and need to know quickly whether a bill will be reimbursed.
+- **Employees on field visits** — enter trip details and upload multiple bills without an account, then use a private follow-up link to check HR's decision or add/correct bills.
 - **HR / finance reviewers** — work through submitted claims, decide approve / reject / query, and need violations already found and explained rather than hunting for them by eye.
 
 ## Product Purpose
@@ -25,21 +25,46 @@ The rulebook is data, not code. HR configures limits per **grade × city × cate
 
 ## Operating Context
 
-- Travel is grouped into trips (`Trip`): employee, source → city, date range, advance paid.
+- Travel is grouped into trips (`Trip`): employee, source → city, date range and the advance HR records during claim review.
 - The trip city selects the limit; bill dates outside the trip window are flagged.
-- Employees are graded M1–M3; grade decides the limit.
+- Employees are graded M1–M3; grade decides the limit. The current mapping to
+  the policy's Levels 2/3/4 is an assumption awaiting mentor confirmation.
 - Categories: travel, hotel, food, local transport.
-- Bills arrive as phone photos (JPG, PNG or WebP, 10 MB max), taken informally on site, often poor quality.
+- Bills arrive as phone photos or PDFs (JPG, PNG, WebP or PDF, 10 MB max), taken informally on site, often poor quality.
 - HR owns the policy numbers and edits them in Django admin.
 
 ## Capabilities and Constraints
 
 - Django + SQLite, server-rendered templates. No SPA, no UI build step.
-- OCR runs locally through Tesseract (`expense/ocr.py`), with PaddleOCR as an optional second local engine (`OCR_PROVIDER=paddle`). **Hard constraint: bills never leave the machine.** Any future feature that ships a bill or its text to a third party breaks this.
-- OCR only fills fields the employee left blank; typed values win.
+- OCR runs locally through Tesseract (`expense/ocr.py`), with PaddleOCR as an optional second local engine (`OCR_PROVIDER=paddle`). **Hard constraint: bills never leave the machine.** Any future feature that ships a bill or its text to a third party breaks this. The optional `expense/llm_extract.py` path is off by default; enabling it sends OCR text (never the image) to OpenRouter and breaks this guarantee, so it must stay off for real bills unless the privacy trade-off is accepted.
+- OCR only fills fields the employee left blank; typed values win. Filled
+  fields are labelled as OCR suggestions to check, and a failed read keeps the
+  upload and asks for manual entry; OCR never reads the GST tax amount or
+  nights.
+- Reusing an employee code adds a claim to that employee and keeps the saved
+  profile; typed profile fields are ignored and the page says so.
+- Employee identity is self-reported at submission. HR must verify it; the
+  app does not provide employee login or email/OTP identity verification.
+- Bills with no date are reported `unclear` and are never added into a daily
+  boarding total; an undated bill cannot be assigned to a day.
 - Flag types: `over_limit`, `duplicate`, `out_of_dates`, `missing`, `unclear`, `policy_missing`.
-- A grade/city/category with no `PolicyLimit` row silently disables the check — hence a dedicated `policy_missing` flag.
-- **Undecided:** authentication and roles. Review actions are currently unauthenticated, and no decision has been recorded on whether that is acceptable for real use.
+- A grade/city/category with no `PolicyLimit` row has no number to check
+  against — reported as a `policy_missing` note, not a decision flag. A blank
+  limit means "reasonable actuals": HR judges, the app does not.
+- Policy coverage is partial (see the coverage table in `README.md`): no local/
+  outstation classification, own-arrangement allowance, travel-mode
+  entitlements, official TRF/HoD approvals, settlement deadlines, or
+  non-reimbursable list.
+- **HR-only login:** HR signs in to see every claim, filter by status, record
+  any advance paid and decide approve / reject / query. Employees submit trip
+  details and multiple bills without accounts. The employee follow-up link
+  shows OCR/policy findings and allows bill corrections until a final claim
+  decision. Each claim gets a random token; only its SHA-256 hash is stored.
+  The link is shown once, not emailed, and cannot be recovered if lost.
+- Public submissions are not identity-verified; HR must confirm the employee
+  details before approving a claim. Keep follow-up links private.
+- HR claim decision history (reviewer, time, status and comment) is stored on
+  the claim.
 
 ## Evidence on Hand
 
@@ -55,4 +80,4 @@ Absent, and must not be invented in copy or UI: any accuracy figure beyond the s
 2. **The rulebook belongs to HR.** Limits come from data HR edits; never hardcode one, never guess a default.
 3. **Unreadable is not wrong.** OCR failure and policy failure are different states and must look different.
 4. **Never lose an upload.** A broken scan or a missing Tesseract must not cost the employee their bill.
-5. **Bills stay on the machine.** Local processing is a product guarantee, not an implementation detail.
+5. **Bills stay on the machine by default.** Local processing is a product guarantee; the opt-in LLM path is off unless explicitly enabled and documented as breaking the guarantee.
