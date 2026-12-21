@@ -1,6 +1,6 @@
 """Read a folder of bill images and write what the OCR extracted.
 
-    .\\venv\\Scripts\\python manage.py shell -c "exec(open('scripts/scan_bills.py').read())"
+    .\\venv\\Scripts\\python.exe scripts\\scan_bills.py
 
 The folder is set below. Output goes to docs/sample_bill_reads.csv, with the
 "true_*" columns filled from TRUTH: a human read the bills, the program did
@@ -13,8 +13,13 @@ and left out of the printed-bill accuracy line.
 """
 
 import csv
-import os
 from decimal import Decimal
+from pathlib import Path
+import sys
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
 
 from expense.ocr import (
     find_amount,
@@ -26,12 +31,11 @@ from expense.ocr import (
     read_bill,
 )
 
-FOLDER = r"C:\Users\Lil_r\Downloads\sample_bills"
+FOLDER = BASE_DIR / "mentor_bills"
 ENGINE = provider()
-OUT = os.path.join(
-    "docs",
+OUT = BASE_DIR / "docs" / (
     "sample_bill_reads.csv" if ENGINE == "tesseract"
-    else f"sample_bill_reads_{ENGINE}.csv",
+    else f"sample_bill_reads_{ENGINE}.csv"
 )
 
 # Ground truth, read from the images by eye. file -> (kind, date, amount, vendor, gst)
@@ -65,6 +69,9 @@ TRUTH = {
     "WhatsApp Image 2026-12-10 at 10.21.52 AM.jpeg":
         ("printed", "2026-11-04", "824.00", "Burma Kadai", "33ABAPV3475F1Z0"),
 }
+for index, truth_name in enumerate(sorted(TRUTH), start=1):
+    TRUTH.setdefault(f"bill_{index:02d}.jpeg", TRUTH[truth_name])
+    TRUTH.setdefault(f"bill_{index:02d}.jpg", TRUTH[truth_name])
 
 COLUMNS = [
     "file", "provider", "kind", "ocr_date", "ocr_amount", "ocr_vendor",
@@ -82,13 +89,16 @@ def _same_amount(got, want):
 
 
 def main():
+    if not FOLDER.is_dir():
+        raise FileNotFoundError(f"Mentor bill folder not found: {FOLDER}")
+
     rows = []
-    for name in sorted(os.listdir(FOLDER)):
-        path = os.path.join(FOLDER, name)
-        if not os.path.isfile(path):
+    for path in sorted(FOLDER.iterdir()):
+        if not path.is_file():
             continue
+        name = path.name
         try:
-            text = read_bill(path)
+            text = read_bill(str(path))
         except Exception as exc:  # unreadable file must not kill the run
             print(f"{name}: FAILED ({exc})")
             continue
@@ -139,6 +149,9 @@ def main():
     print(f"\nprinted bills: {len(printed)}  (engine: {ENGINE})")
     for field, truth_key, check in fields:
         applicable = [row for row in printed if row[truth_key]]
+        if not applicable:
+            print(f"  {field:7} n/a (no labeled examples)")
+            continue
         correct = sum(1 for row in applicable if check(row))
         print(f"  {field:7} {correct}/{len(applicable)} "
               f"({100 * correct / len(applicable):.0f}%)")

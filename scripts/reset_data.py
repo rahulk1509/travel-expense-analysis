@@ -1,13 +1,8 @@
-"""Wipe the working data, keep the policy, leave one blank claim to upload into.
+"""Wipe claims and uploads while keeping policy settings and HR accounts.
 
 Deletes every flag, bill, claim, trip and employee, then starts the ids again at
-1 so the first claim is C-1. Policy limits, city tiers and login users stay:
-without them there is nothing to check a new bill against.
-
-Finally it creates one empty trip and claim, so /upload/ has somewhere to put a
-bill on a clean database:
-
-    EMP-001 / M2 / Level 3, Chennai, 3-5 November 2026, no bills yet.
+1. Policy limits, city tiers and login users stay, but no sample claim or
+employee is created. Employees submit a new claim through the public form.
 
 Run it any time (it is safe to repeat):
 
@@ -16,12 +11,18 @@ Run it any time (it is safe to repeat):
 The demo can be put back afterwards with scripts/demo_seed.py.
 """
 
-import datetime as dt
-from decimal import Decimal
-
 from django.db import connection
 
-from expense.models import Bill, Claim, Employee, Flag, PolicyLimit, Trip
+from expense.models import (
+    Bill,
+    Claim,
+    ClaimReview,
+    Employee,
+    Flag,
+    PolicyLimit,
+    Trip,
+    TripReview,
+)
 
 # demo_seed points every demo bill at this file; deleting it would leave the
 # restored demo with broken images.
@@ -36,6 +37,8 @@ def clear():
         if bill.file and bill.file.name != KEEP_FILE:
             bill.file.delete(save=False)
 
+    ClaimReview.objects.all().delete()
+    TripReview.objects.all().delete()
     Flag.objects.all().delete()
     Bill.objects.all().delete()
     Claim.objects.all().delete()
@@ -52,35 +55,9 @@ def clear():
         )
 
 
-def starter_claim():
-    employee = Employee.objects.create(
-        employee_code="EMP-001",
-        name="Test Employee",
-        phone="9000000000",
-        email="test@example.com",
-        department="Operations",
-        grade="M2",  # M2 is Level 3 in the policy
-    )
-    trip = Trip.objects.create(
-        employee=employee,
-        source="Coimbatore",
-        city="Chennai",  # Tier A
-        # The mentor's sample bills are mostly dated 4 November 2026, and a hotel
-        # bill is judged per night, so a one-night trip gives the honest figure:
-        # one bill divided by one night.
-        start_date=dt.date(2026, 11, 4),
-        end_date=dt.date(2026, 11, 5),
-        advance_amount=Decimal("0"),
-    )
-    return Claim.objects.create(trip=trip)
-
-
 def main():
     clear()
-    claim = starter_claim()
-    print("cleared: no bills, no flags, no demo claims")
-    print(f"starter claim C-{claim.id}: {claim.trip.employee.name}, "
-          f"{claim.trip.city}, {claim.trip.start_date} to {claim.trip.end_date}")
+    print("cleared: no bills, claims, trips, or employees")
     print("policy limits kept:", PolicyLimit.objects.count())
 
 

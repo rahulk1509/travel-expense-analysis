@@ -13,12 +13,22 @@ is what the application actually decided.
 
 import datetime as dt
 from decimal import Decimal
+from pathlib import Path
 
 from expense.checks import check_claim, sync_claim_status
-from expense.models import Bill, Claim, Employee, Flag, Trip
+from expense.models import (
+    Bill,
+    Claim,
+    ClaimReview,
+    Employee,
+    Flag,
+    Trip,
+    TripReview,
+)
 
 PREFIX = "DEMO-"
 SAMPLE_BILL = "bills/bill_01.jpg"  # the receipt already sitting in media/
+BASE_DIR = Path(__file__).resolve().parent.parent
 
 
 def reset_demo_rows():
@@ -29,6 +39,8 @@ def reset_demo_rows():
     """
     employees = Employee.objects.filter(employee_code__startswith=PREFIX)
     claims = Claim.objects.filter(trip__employee__in=employees)
+    ClaimReview.objects.filter(claim__in=claims).delete()
+    TripReview.objects.filter(trip__employee__in=employees).delete()
     Flag.objects.filter(claim__in=claims).delete()
     Bill.objects.filter(claim__in=claims).delete()
     claims.delete()
@@ -39,7 +51,7 @@ def reset_demo_rows():
 def seed_limits():
     # The limits come from the policy document, not from this file. Running the
     # seeder here keeps the demo reproducible with one command.
-    with open("scripts/seed_policy.py", encoding="utf-8") as handle:
+    with open(BASE_DIR / "scripts" / "seed_policy.py", encoding="utf-8") as handle:
         exec(compile(handle.read(), "scripts/seed_policy.py", "exec"),
              {"__name__": "__demo__"})
 
@@ -66,6 +78,7 @@ def make_claim(employee, city, start, nights, bills, advance=0, status=None,
         start_date=start,
         end_date=start + dt.timedelta(days=nights),
         advance_amount=Decimal(advance),
+        status=Trip.Status.COMPLETED,
     )
     # A fixed id keeps the demo script honest: reseeding the night before a
     # walkthrough must not renumber the claims the script tells the mentor to
@@ -129,9 +142,9 @@ def main():
         "Coimbatore", day, 3,
         [
             {"category": "travel", "amount": "2400", "vendor": "IndiGo",
-             "date": day, "gst": "33ABCDE1234F1Z5"},
+             "date": day, "gst": "33ABCDE1234F1Z7"},
             {"category": "travel", "amount": "2400", "vendor": "IndiGo",
-             "date": day, "gst": "33ABCDE1234F1Z5"},
+             "date": day, "gst": "33ABCDE1234F1Z7"},
         ],
         claim_id=22,
     )
