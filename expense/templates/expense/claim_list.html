@@ -7,9 +7,11 @@
   <div>
     <h1 class="page-title">Open <span class="accent">claims</span></h1>
     <div class="rule"></div>
-    <p class="page-meta">Every submitted claim, with the policy check already run.</p>
+    <p class="page-meta">
+      Review submitted claims with OCR and policy findings already collected.
+      Filter by status to focus the queue.
+    </p>
   </div>
-  <a class="btn btn-primary" href="{% url 'claim_create' %}">+ New claim</a>
 </div>
 
 <div class="stats">
@@ -31,9 +33,32 @@
   </div>
 </div>
 
+<div class="filter-tabs" role="navigation" aria-label="Filter claims by status">
+  {% for f in status_filters %}
+    <a href="?status={{ f.value }}{% if search_query %}&amp;q={{ search_query|urlencode }}{% endif %}"
+       class="filter-tab{% if f.active %} active{% endif %}"
+       {% if f.active %}aria-current="page"{% endif %}>
+      {{ f.label }} <span class="filter-count">{{ f.count }}</span>
+    </a>
+  {% endfor %}
+</div>
+
+<form class="claim-search" method="get" action="{% url 'claim_list' %}">
+  {% if current_status != "all" %}
+    <input type="hidden" name="status" value="{{ current_status }}">
+  {% endif %}
+  <label for="claim-search">Search claims</label>
+  <input id="claim-search" type="search" name="q" value="{{ search_query }}"
+         maxlength="100" placeholder="Employee, code, city or claim ID">
+  <button class="btn btn-primary" type="submit">Search</button>
+  {% if search_query %}
+    <a class="btn" href="?status={{ current_status }}">Clear</a>
+  {% endif %}
+</form>
+
 <div class="card">
   <div class="card-head">
-    <h2>All claims</h2>
+    <h2>{{ active_status_label }} claims</h2>
     <span class="hint">Newest first</span>
   </div>
   <div class="table-scroll">
@@ -54,21 +79,19 @@
             <td>{{ claim.trip.employee.name }}</td>
             <td>{{ claim.trip.city }}</td>
             <td><span class="badge badge-{{ claim.status }}">{{ claim.get_status_display }}</span></td>
-            {% comment %}
-              A photo small enough to scan, big enough to recognise a bill by
-              shape. Clicking opens the full image so HR can verify without
-              opening the claim. The slice reads the already-prefetched bills,
-              so this adds no queries.
-            {% endcomment %}
             <td class="bill-cell">
               <div class="thumbs">
                 {% for bill in claim.bill_set.all|slice:":3" %}
                   {% if bill.file %}
-                    <a class="thumb" href="{{ bill.file.url }}" target="_blank" rel="noopener"
-                       title="{{ bill.get_category_display }}{% if bill.bill_date %} · {{ bill.bill_date|date:"d M Y" }}{% endif %} — open the photo">
-                      <img src="{{ bill.file.url }}"
-                           alt="{{ bill.get_category_display }} bill photo"
-                           width="40" height="40" loading="lazy" decoding="async">
+                    <a class="thumb" href="{% url 'bill_file' bill.id %}" target="_blank" rel="noopener"
+                       title="{{ bill.get_category_display }}{% if bill.bill_date %} · {{ bill.bill_date|date:"d M Y" }}{% endif %} — open the bill">
+                      {% if bill.file.name|lower|slice:"-4:" == ".pdf" %}
+                        <span>PDF</span>
+                      {% else %}
+                        <img src="{% url 'bill_file' bill.id %}"
+                             alt="{{ bill.get_category_display }} bill"
+                             width="40" height="40" loading="lazy" decoding="async">
+                      {% endif %}
                     </a>
                   {% endif %}
                 {% empty %}
@@ -83,7 +106,13 @@
         {% empty %}
           <tr>
             <td colspan="5" class="empty">
-              No claims yet. <a href="{% url 'claim_create' %}">Create the first claim</a>, then upload its bills.
+              {% if current_status != "all" %}
+                No claims match this filter or search. <a href="?status=all">Show all claims</a>.
+              {% elif search_query %}
+                No claims match this search. <a href="?status=all">Clear filters</a>.
+              {% else %}
+                No claims yet. Employees can <a href="{% url 'claim_create' %}">submit a claim without logging in</a>.
+              {% endif %}
             </td>
           </tr>
         {% endfor %}

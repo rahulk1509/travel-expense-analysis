@@ -60,10 +60,10 @@ def _payload(result):
     return {}
 
 
-def read_text(image_path):
-    # Predict returns one result per page; bills are one page each
+def read_text(image):
+    # Predict accepts local arrays as well as paths; arrays preserve EXIF rotation.
     lines = []
-    for result in _engine().predict(str(image_path)):
+    for result in _engine().predict(image):
         texts = _payload(result).get("rec_texts") or []
         lines.extend(str(text) for text in texts)
     return "\n".join(lines)

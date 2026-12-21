@@ -4,7 +4,21 @@
 {% block title %}Claim C-{{ claim.id }}{% endblock %}
 
 {% block content %}
-<a class="backlink" href="{% url 'claim_list' %}">← All claims</a>
+{% if followup_token %}
+  <a class="backlink" href="{% url 'claim_followup' claim.id followup_token %}">Claim C-{{ claim.id }}</a>
+{% else %}
+  <a class="backlink" href="{% url 'claim_list' %}">← All claims</a>
+{% endif %}
+
+{% if followup_token %}
+  <div class="card"><div class="card-body">
+    <strong>Private follow-up link</strong>
+    <p class="helptext">Keep this link private. Anyone with it can view this claim and its HR updates; bills can be added or corrected until HR makes a final decision.</p>
+    {% if claim.status == "query" %}
+      <p class="helptext">When you add or correct a bill, the app rechecks the claim and automatically returns it to HR review as Submitted or Flagged. You do not need to resubmit separately.</p>
+    {% endif %}
+  </div></div>
+{% endif %}
 
 <div class="claim-head">
   <div class="top">
@@ -41,9 +55,11 @@
     </div>
   </div>
 
-  <div class="actions" style="margin-top: 14px;">
-    <a class="btn btn-sm btn-primary" href="{% url 'upload_bill' %}?claim={{ claim.id }}">+ Add a bill</a>
-  </div>
+  {% if followup_token and can_upload_bills %}
+    <div class="actions" style="margin-top: 14px;">
+      <a class="btn btn-sm btn-primary" href="{% url 'claim_followup_add_bill' claim.id followup_token %}">+ Add a bill</a>
+    </div>
+  {% endif %}
 </div>
 
 <div class="detail-grid">
@@ -60,7 +76,7 @@
               <span class="flag-name">{{ flag.get_flag_type_display }}</span>
               {% if flag.bill %}
                 <span class="flag-bill">
-                  {{ flag.bill.get_category_display }}{% if flag.bill.bill_date %} · {{ flag.bill.bill_date|date:"d M Y" }}{% endif %}{% if flag.bill.vendor_name %} · {{ flag.bill.vendor_name }}{% endif %}
+                  {% if flag.bill.category %}{{ flag.bill.get_category_display }}{% else %}Unclassified{% endif %}{% if flag.bill.bill_date %} · {{ flag.bill.bill_date|date:"d M Y" }}{% endif %}{% if flag.bill.vendor_name %} · {{ flag.bill.vendor_name }}{% endif %}
                 </span>
               {% endif %}
               {{ flag.reason }}
@@ -96,19 +112,41 @@
           <tbody>
             {% for bill in bills %}
               <tr>
-                <td class="nowrap">{{ bill.bill_date|date:"d M Y"|default:"—" }}</td>
-                <td>{{ bill.get_category_display }}{% if bill.no_receipt_needed %} <span class="tag-small">no receipt</span>{% endif %}</td>
-                <td>{{ bill.vendor_name|default:"—" }}</td>
+                <td class="nowrap">{{ bill.bill_date|date:"d M Y"|default:"—" }}{% if bill.ocr_date %} <span class="tag-small tag-check">OCR check</span>{% endif %}</td>
+                <td>{% if bill.category %}{{ bill.get_category_display }}{% else %}Unclassified{% endif %}{% if bill.ocr_category %} <span class="tag-small tag-check">OCR check</span>{% endif %}{% if bill.no_receipt_needed %} <span class="tag-small">no receipt</span>{% endif %}{% if bill.ocr_failed %} <span class="tag-small tag-check">OCR failed – enter by hand</span>{% endif %}</td>
+                <td>{{ bill.vendor_name|default:"—" }}{% if bill.ocr_vendor %} <span class="tag-small tag-check">OCR check</span>{% endif %}</td>
                 <td class="num">
-                  {% if bill.amount %}
+                  {% if bill.amount is not None %}
                     ₹{{ bill.amount|floatformat:2|intcomma }}
                     {% if bill.category == "hotel" and bill.nights > 1 %}<span class="amount-note">{{ bill.nights }} nights</span>{% endif %}
                     {% if bill.tax_amount %}<span class="amount-note">incl. ₹{{ bill.tax_amount|floatformat:2|intcomma }} GST</span>{% endif %}
+                    {% if bill.ocr_amount %}<span class="tag-small tag-check">OCR check</span>{% endif %}
                   {% else %}—{% endif %}
                 </td>
-                <td>{{ bill.gst_number|default:"—" }}</td>
+                <td>{{ bill.gst_number|default:"—" }}{% if bill.ocr_gst %} <span class="tag-small tag-check">OCR check</span>{% endif %}</td>
                 <td class="nowrap">
-                  {% if bill.file %}<a href="{{ bill.file.url }}">View</a> · {% endif %}<a href="{% url 'bill_edit' bill.id %}">Edit</a>
+                  {% if bill.file %}
+                    {% if followup_token %}
+                      {% url 'claim_followup_bill_file' claim.id followup_token bill.id as bill_document_url %}
+                    {% else %}
+                      {% url 'bill_file' bill.id as bill_document_url %}
+                    {% endif %}
+                    <a href="{{ bill_document_url }}">Open{% if bill.file.name|lower|slice:"-4:" == ".pdf" %} PDF{% else %} image{% endif %}</a>
+                    <details class="bill-preview">
+                      <summary>Preview</summary>
+                      {% if bill.file.name|lower|slice:"-4:" == ".pdf" %}
+                        <iframe src="{{ bill_document_url }}" title="Bill C-{{ claim.id }} PDF preview" loading="lazy"></iframe>
+                      {% else %}
+                        <img src="{{ bill_document_url }}" alt="Bill image for claim C-{{ claim.id }}" loading="lazy">
+                      {% endif %}
+                    </details>
+                    {% if bill.document_advisories %}
+                      <p class="document-advisory"><strong>Advisory only:</strong> {{ bill.document_advisories }}</p>
+                    {% endif %}
+                  {% endif %}
+                  {% if followup_token and can_upload_bills %}
+                    {% if bill.file %} · {% endif %}<a href="{% url 'claim_followup_bill_edit' claim.id followup_token bill.id %}">Edit</a>
+                  {% endif %}
                 </td>
               </tr>
             {% empty %}
@@ -123,24 +161,66 @@
   </div>
 
   <aside>
-    <div class="card decision">
-      <div class="card-head">
-        <h2>Decision</h2>
+    {% if is_hr %}
+      <div class="card decision">
+        <div class="card-head">
+          <h2>Claim decision</h2>
+        </div>
+        <div class="card-body">
+          {% if can_review_claim %}
+            <form class="form" method="post" action="{% url 'review_claim' claim.id %}">
+              {% csrf_token %}
+              <label for="{{ review_form.advance_amount.id_for_label }}">Advance paid by HR (₹)</label>
+              {{ review_form.advance_amount }}{{ review_form.advance_amount.errors }}
+              <label for="{{ review_form.hr_comment.id_for_label }}">Comment to the employee</label>
+              {{ review_form.hr_comment }}{{ review_form.hr_comment.errors }}
+              <span class="helptext">Required for Query or Reject; optional for Approve.</span>
+              <div class="actions">
+                <button type="submit" name="status" value="approved" class="btn btn-approve btn-block">Approve</button>
+                <button type="submit" name="status" value="query" class="btn btn-query btn-block">Send query</button>
+                <button type="submit" name="status" value="rejected" class="btn btn-reject btn-block">Reject</button>
+              </div>
+            </form>
+          {% else %}
+            <p class="hint">This request has a final decision.</p>
+          {% endif %}
+          {% if regenerated_followup_url %}
+            <div class="card" style="margin-top: 16px;">
+              <div class="card-body">
+                <strong>New private follow-up link</strong>
+                <p class="helptext">The previous link is no longer valid. Copy and send this link securely; it is shown only once.</p>
+                <p><a href="{{ regenerated_followup_url }}">{{ regenerated_followup_url }}</a></p>
+              </div>
+            </div>
+          {% endif %}
+          <form method="post" action="{% url 'regenerate_followup_link' claim.id %}" style="margin-top: 14px;">
+            {% csrf_token %}
+            <button type="submit" class="btn">Regenerate follow-up link</button>
+          </form>
+        </div>
       </div>
-      <div class="card-body">
-        <form class="form" method="post" action="{% url 'review_claim' claim.id %}">
-          {% csrf_token %}
-          <label for="hr_comment">Comment to the employee</label>
-          <textarea id="hr_comment" name="hr_comment" rows="3"
-                    placeholder="Optional. Sent with a query or rejection.">{{ claim.hr_comment }}</textarea>
-          <div class="actions">
-            <button type="submit" name="status" value="approved" class="btn btn-approve btn-block">Approve</button>
-            <button type="submit" name="status" value="query" class="btn btn-query btn-block">Send query</button>
-            <button type="submit" name="status" value="rejected" class="btn btn-reject btn-block">Reject</button>
-          </div>
-        </form>
+    {% else %}
+      <div class="card decision">
+        <div class="card-head">
+          <h2>HR decision</h2>
+        </div>
+        <div class="card-body">
+          <p class="decision-status">
+            Status:
+            <span class="badge badge-{{ claim.status }}">{{ claim.get_status_display }}</span>
+          </p>
+          {% if claim.hr_comment %}
+            <p class="hr-comment">{{ claim.hr_comment }}</p>
+          {% else %}
+            <p class="hint">No comment from HR yet.</p>
+          {% endif %}
+          <p class="helptext">
+            HR reviews the bills, OCR suggestions and policy findings. Use this
+            private link to add or correct bills if anything was missed.
+          </p>
+        </div>
       </div>
-    </div>
+    {% endif %}
 
     <div class="card">
       <div class="card-head">
@@ -152,7 +232,7 @@
           <span class="v">₹{{ settlement.0|floatformat:2|intcomma }}</span>
         </div>
         <div class="row">
-          <span class="k">Advance paid</span>
+          <span class="k">Advance paid by HR</span>
           <span class="v">₹{{ settlement.1|floatformat:2|intcomma }}</span>
         </div>
         <div class="row is-total">
@@ -163,4 +243,26 @@
     </div>
   </aside>
 </div>
+
+{% if reviews %}
+<div class="card" style="margin-top: 24px;">
+  <div class="card-head"><h2>Decision history</h2></div>
+  <div class="table-scroll">
+    <table class="data">
+      <thead><tr><th>When</th><th>Reviewer</th><th>Decision</th><th>Comment</th></tr></thead>
+      <tbody>
+        {% for review in reviews %}
+          <tr>
+            <td>{{ review.created_at|date:"d M Y H:i" }}</td>
+            <td>{{ review.reviewer.get_username }}</td>
+            <td>{{ review.get_new_status_display }}</td>
+            <td>{{ review.comment|default:"—" }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+
 {% endblock %}

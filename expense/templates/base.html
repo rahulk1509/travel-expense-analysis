@@ -28,19 +28,36 @@
              width="718" height="114">
       </a>
       <nav class="nav">
-        <a href="{% url 'dashboard' %}"
-           class="{% if request.resolver_match.url_name == 'dashboard' %}active{% endif %}">Dashboard</a>
-        <a href="{% url 'claim_list' %}"
-           class="{% if request.resolver_match.url_name == 'claim_list' or request.resolver_match.url_name == 'claim_detail' or request.resolver_match.url_name == 'bill_edit' %}active{% endif %}">Claims</a>
-        <a href="{% url 'claim_create' %}"
-           class="{% if request.resolver_match.url_name == 'claim_create' %}active{% endif %}">New claim</a>
-        <a href="{% url 'upload_bill' %}"
-           class="{% if request.resolver_match.url_name == 'upload_bill' %}active{% endif %}">Upload bill</a>
+        {% if user.is_authenticated and is_hr %}
+          <a href="{% url 'dashboard' %}"
+             class="{% if request.resolver_match.url_name == 'dashboard' %}active{% endif %}">Dashboard</a>
+          <a href="{% url 'claim_list' %}"
+             class="{% if request.resolver_match.url_name == 'claim_list' or request.resolver_match.url_name == 'claim_detail' %}active{% endif %}">Claims</a>
+          <div class="nav-user">
+            <span class="nav-name">{{ user.get_username }}</span>
+            <span class="badge badge-role">HR</span>
+            <form method="post" action="{% url 'logout' %}">
+              {% csrf_token %}
+              <button type="submit" class="btn btn-sm nav-logout">Log out</button>
+            </form>
+          </div>
+        {% else %}
+          <a href="{% url 'claim_create' %}"
+             class="{% if request.resolver_match.url_name == 'claim_create' %}active{% endif %}">Submit a claim</a>
+          <a href="{% url 'login' %}">HR login</a>
+        {% endif %}
       </nav>
     </div>
   </header>
 
   <main class="wrap main">
+    {% if messages %}
+      <ul class="messages">
+        {% for message in messages %}
+          <li class="message message-{{ message.tags }}">{{ message }}</li>
+        {% endfor %}
+      </ul>
+    {% endif %}
     {% block content %}{% endblock %}
   </main>
 </body>

@@ -12,7 +12,13 @@
       Where the money goes, built from every bill on file — not a separate report.
     </p>
   </div>
-  <a class="btn btn-primary" href="{% url 'claim_create' %}">+ New claim</a>
+  <div class="actions">
+    <a class="btn btn-primary" href="{% url 'claim_list' %}?status=submitted">
+      Claims awaiting review ({{ totals.submitted }})
+    </a>
+    <a class="btn" href="{% url 'claim_list' %}?status=flagged">Review flagged claims</a>
+    <a class="btn" href="{% url 'claims_csv' %}">Export claims CSV</a>
+  </div>
 </div>
 
 <div class="stats">
@@ -37,9 +43,9 @@
 {% if not totals.claims %}
   <div class="card" style="margin-bottom: 24px;">
     <div class="card-body empty-state">
-      No claims yet. Create a claim, then upload the employee's bills.
+      No claims yet. Employees can submit claims without an account.
       <div class="actions" style="justify-content: center; margin-top: 14px;">
-        <a class="btn btn-primary" href="{% url 'claim_create' %}">Create the first claim</a>
+        <a class="btn btn-primary" href="{% url 'claim_list' %}">Open claims</a>
       </div>
     </div>
   </div>

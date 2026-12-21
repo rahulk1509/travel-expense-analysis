@@ -1,65 +1,55 @@
 from django import forms
-from django.core.validators import RegexValidator
-from django.db import transaction
 
-from .models import Bill, Claim, Employee, GRADE_CHOICES, Trip
-from .ocr import GSTIN_RE
+import pypdfium2 as pdfium
+
+from .models import (
+    MAX_MONEY,
+    Bill,
+    Claim,
+    Employee,
+    GRADE_CHOICES,
+    Trip,
+)
+from .ocr import GSTIN_RE, gstin_checksum_valid
 
 
-class ClaimCreateForm(forms.Form):
-    """Open a claim in one form: the employee, the trip and the claim.
+class MultipleFileInput(forms.ClearableFileInput):
+    allow_multiple_selected = True
 
-    Before this form the only way in was Django admin, which made the workflow
-    invisible. The three records are still separate in the database; this just
-    creates them in the order the foreign keys require.
-    """
 
-    employee_code = forms.CharField(
-        max_length=20,
-        help_text=(
-            "An existing code adds this claim to that employee; a new code "
-            "creates the employee."
-        ),
-    )
+class MultipleFileField(forms.FileField):
+    widget = MultipleFileInput
+
+    def clean(self, data, initial=None):
+        if not data:
+            return []
+        uploads = data if isinstance(data, (list, tuple)) else [data]
+        return [super().clean(upload, initial) for upload in uploads]
+
+
+class PublicClaimForm(forms.Form):
+    employee_code = forms.CharField(max_length=20, label="Employee code")
     employee_name = forms.CharField(max_length=100, label="Employee name")
-    phone = forms.CharField(
-        max_length=10,
-        validators=[
-            RegexValidator(r"^\d{10}$", "Enter a 10-digit phone number.")
-        ],
-    )
+    phone = forms.CharField(max_length=10)
     email = forms.EmailField()
     department = forms.CharField(max_length=50)
-    grade = forms.ChoiceField(
-        choices=GRADE_CHOICES,
-        help_text="M1 is Level 2, M2 is Level 3, M3 is Level 4 in the policy.",
-    )
-
-    source = forms.CharField(max_length=100, label="Travelled from")
-    city = forms.CharField(
-        max_length=100,
-        label="Travelled to",
-        help_text="The city sets the policy tier (A, B or C).",
-    )
-    start_date = forms.DateField(
-        widget=forms.DateInput(attrs={"type": "date"})
-    )
-    end_date = forms.DateField(
-        widget=forms.DateInput(attrs={"type": "date"})
-    )
-    advance_amount = forms.DecimalField(
-        max_digits=10,
-        decimal_places=2,
-        min_value=0,
-        initial=0,
+    grade = forms.ChoiceField(choices=GRADE_CHOICES)
+    source = forms.CharField(max_length=100, label="Trip starts from")
+    city = forms.CharField(max_length=100, label="Trip destination")
+    start_date = forms.DateField(widget=forms.DateInput(attrs={"type": "date"}))
+    end_date = forms.DateField(widget=forms.DateInput(attrs={"type": "date"}))
+    bills = MultipleFileField(
         required=False,
-        label="Advance paid (₹)",
-        help_text="Money already given to the employee for this trip.",
+        label="Bill documents",
+        widget=MultipleFileInput(
+            attrs={
+                "multiple": True,
+                "accept": ".jpg,.jpeg,.png,.webp,.pdf",
+            }
+        ),
     )
 
     def clean_employee_code(self):
-        # Codes are identifiers, so trim and standardise the case. Otherwise
-        # "emp-001" and "EMP-001" would create two employees for one person.
         return self.cleaned_data["employee_code"].strip().upper()
 
     def clean(self):
@@ -70,30 +60,72 @@ class ClaimCreateForm(forms.Form):
             self.add_error("end_date", "The trip cannot end before it starts.")
         return data
 
+    def clean_bills(self):
+        uploads = self.cleaned_data.get("bills", [])
+        for index, upload in enumerate(uploads, start=1):
+            bill_form = FollowupBillForm(files={"file": upload})
+            bill_form.fields["file"].required = True
+            if not bill_form.is_valid():
+                errors = [
+                    str(error)
+                    for field_errors in bill_form.errors.values()
+                    for error in field_errors
+                ]
+                raise forms.ValidationError(
+                    f"Bill {index}: {'; '.join(errors)}"
+                )
+        return uploads
+
     def save(self):
         data = self.cleaned_data
-        with transaction.atomic():
-            # update_or_create: a second trip for the same employee reuses the
-            # record instead of failing on the unique employee_code.
-            employee, _created = Employee.objects.update_or_create(
-                employee_code=data["employee_code"],
-                defaults={
-                    "name": data["employee_name"],
-                    "phone": data["phone"],
-                    "email": data["email"],
-                    "department": data["department"],
-                    "grade": data["grade"],
-                },
+        employee, _created = Employee.objects.get_or_create(
+            employee_code=data["employee_code"],
+            defaults={
+                "name": data["employee_name"],
+                "phone": data["phone"],
+                "email": data["email"],
+                "department": data["department"],
+                "grade": data["grade"],
+            },
+        )
+        trip = Trip.objects.create(
+            employee=employee,
+            source=data["source"],
+            city=data["city"],
+            start_date=data["start_date"],
+            end_date=data["end_date"],
+            status=Trip.Status.COMPLETED,
+        )
+        return Claim.objects.create(trip=trip)
+
+
+class HRClaimReviewForm(forms.Form):
+    advance_amount = forms.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        min_value=0,
+        max_value=MAX_MONEY,
+        required=False,
+        label="Advance paid by HR (₹)",
+    )
+    hr_comment = forms.CharField(
+        required=False,
+        strip=True,
+        widget=forms.Textarea(attrs={"rows": 3}),
+        label="Comment to the employee",
+    )
+
+    def clean(self):
+        cleaned_data = super().clean()
+        if self.data.get("status") in {
+            Claim.Status.QUERY,
+            Claim.Status.REJECTED,
+        } and not cleaned_data.get("hr_comment"):
+            self.add_error(
+                "hr_comment",
+                "Add a comment before sending a query or rejecting the claim.",
             )
-            trip = Trip.objects.create(
-                employee=employee,
-                source=data["source"],
-                city=data["city"],
-                start_date=data["start_date"],
-                end_date=data["end_date"],
-                advance_amount=data.get("advance_amount") or 0,
-            )
-            return Claim.objects.create(trip=trip)
+        return cleaned_data
 
 
 class BillForm(forms.ModelForm):
@@ -135,6 +167,28 @@ class BillForm(forms.ModelForm):
         # Most bills cover one night or are not hotel bills at all, so the field
         # never blocks an upload. Leaving it empty means one night.
         self.fields["nights"].required = False
+        self.fields["category"].required = False
+
+    def clean_file(self):
+        uploaded = self.cleaned_data.get("file")
+        if uploaded and uploaded.name.lower().endswith(".pdf"):
+            content = uploaded.read()
+            uploaded.seek(0)
+            if not content.startswith(b"%PDF-"):
+                raise forms.ValidationError(
+                    "The uploaded file is not a valid PDF."
+                )
+            try:
+                document = pdfium.PdfDocument(content)
+                if len(document) == 0:
+                    raise forms.ValidationError(
+                        "The PDF must contain at least one page."
+                    )
+            except pdfium.PdfiumError as exc:
+                raise forms.ValidationError(
+                    "The uploaded PDF could not be opened."
+                ) from exc
+        return uploaded
 
     def clean_nights(self):
         return self.cleaned_data.get("nights") or 1
@@ -149,9 +203,10 @@ class BillForm(forms.ModelForm):
         if not gstin:
             return ""
 
-        if not GSTIN_RE.match(gstin):
+        if not GSTIN_RE.fullmatch(gstin) or not gstin_checksum_valid(gstin):
             raise forms.ValidationError(
-                "Enter a valid 15-character GSTIN, for example 27ABCDE1234F1Z5."
+                "Enter a valid GSTIN with a correct check digit, for example "
+                "27AAACR5055K1Z7."
             )
         return gstin
 
@@ -176,6 +231,35 @@ class BillForm(forms.ModelForm):
                 "Only auto fare, tips and porter charges can skip the receipt.",
             )
         return data
+
+
+class FollowupBillForm(BillForm):
+    """Bill uploaded through an employee's private follow-up link.
+
+    The view attaches it to the existing claim. If OCR cannot suggest the
+    category, the employee can enter it afterwards.
+    """
+
+    class Meta(BillForm.Meta):
+        fields = [
+            "category",
+            "file",
+            "bill_date",
+            "amount",
+            "vendor_name",
+            "gst_number",
+            "nights",
+            "tax_amount",
+            "no_receipt_needed",
+        ]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["file"].required = False
+        self.fields["category"].required = False
+
+    def clean(self):
+        return super().clean()
 
 
 class BillEditForm(BillForm):

@@ -313,6 +313,35 @@ table.data .empty { color: var(--muted); text-align: center; padding: 28px 16px;
   vertical-align: 1px;
 }
 
+/* OCR suggestions read as "check this", not as an ordinary exemption tag. */
+.tag-small.tag-check {
+  background: var(--warn-bg);
+  color: var(--warn);
+  margin-left: 4px;
+}
+
+/* Flash messages: upload and profile notices that must not disappear. */
+.messages {
+  list-style: none;
+  margin: 0 0 18px;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.message {
+  padding: 10px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--body);
+  font-size: 14px;
+}
+
+.message-info { background: var(--green-tint); border-color: var(--green-line); color: var(--green-ink); }
+.message-warning { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn); }
+.message-error { background: var(--danger-bg); border-color: var(--danger-line); color: var(--danger); }
+
 /* Column rhythm for the claims list: fixed where content is predictable,
    so slack goes to the employee name instead of dead space mid-row. */
 .claims-table th:nth-child(1) { width: 104px; }
@@ -593,6 +622,14 @@ input[type="file"] {
 .decision textarea { min-height: 84px; margin-bottom: 12px; }
 .decision .actions { display: grid; grid-template-columns: 1fr; gap: 8px; }
 
+.bill-preview { margin-top: 8px; }
+.bill-preview img { display: block; max-width: 220px; max-height: 260px; object-fit: contain; }
+.bill-preview iframe { width: min(100%, 560px); height: 420px; border: 1px solid var(--line); }
+.document-advisory { max-width: 420px; margin: 8px 0; color: var(--warn); font-size: 12px; white-space: normal; }
+.claim-search { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin: 18px 0; }
+.claim-search label { flex-basis: 100%; font-size: 12px; font-weight: 700; }
+.claim-search input[type="search"] { flex: 1 1 260px; max-width: 480px; }
+
 .settlement { display: grid; gap: 1px; background: var(--line); }
 .settlement .row {
   display: flex;
@@ -768,4 +805,87 @@ input[type="file"] {
   }
   .upload-form .actions .btn { flex: 1; }
   .btn { padding: 12px 18px; }
+}
+
+/* ---------- Auth, role nav, filters, employee dashboard ------------------ */
+
+.nav-user {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 10px;
+  padding-left: 12px;
+  border-left: 1px solid var(--line);
+}
+.nav-name { font-size: 13px; font-weight: 600; color: var(--green-deep); }
+.badge-role { background: var(--green-tint); color: var(--green-ink); border-color: var(--green-line); }
+.nav-logout { padding: 7px 11px; font-size: 11px; }
+.nav-user form { margin: 0; }
+
+.login-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 28px 0 12px;
+}
+.login-card { width: 100%; max-width: 460px; }
+.login-card .page-meta { margin-bottom: 18px; }
+
+.filter-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.filter-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--body);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.filter-tab:hover { border-color: var(--green-line); color: var(--green-deep); text-decoration: none; }
+.filter-tab.active { background: var(--green-solid); border-color: var(--green-solid); color: #fff; }
+.filter-count {
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, .07);
+  font-size: 11px;
+  text-align: center;
+}
+.filter-tab.active .filter-count { background: rgba(255, 255, 255, .22); }
+
+.linked-employee {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: baseline;
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--green-line);
+  border-radius: var(--radius);
+  background: var(--green-tint);
+  color: var(--green-deep);
+}
+.linked-employee span { color: var(--muted); font-size: 13px; }
+
+.decision-status { margin: 0 0 12px; }
+.hr-comment {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--green-line);
+  background: var(--ground);
+  border-radius: 0 var(--radius) var(--radius) 0;
+  white-space: pre-wrap;
+}
+
+@media (max-width: 720px) {
+  .topbar .wrap { flex-wrap: wrap; gap: 10px; padding-top: 8px; padding-bottom: 8px; }
+  .nav { flex-wrap: wrap; margin-left: 0; }
+  .nav-user { width: 100%; margin-left: 0; padding-left: 0; border-left: 0; }
 }

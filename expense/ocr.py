@@ -1,14 +1,14 @@
 import logging
 import os
 import re
+import shutil
 from datetime import datetime
 from decimal import Decimal
 
+import cv2
+import numpy as np
 import pytesseract
-from PIL import Image
-
-# Where the Tesseract program is installed
-pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+from PIL import Image, ImageOps
 
 logger = logging.getLogger(__name__)
 
@@ -23,11 +23,112 @@ def provider():
 # 2 digit state code, 5 letters (the PAN), 4 digits, 1 letter,
 # 1 alphanumeric, the letter Z, 1 alphanumeric. 15 characters in total.
 GSTIN_RE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
+GSTIN_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+BLUR_VARIANCE_THRESHOLD = 50.0
+EDITING_SOFTWARE_RE = re.compile(
+    r"photoshop|gimp|affinity|canva|acrobat|pdf.?escape|smallpdf|ilovepdf|sejda|pixlr",
+    re.IGNORECASE,
+)
+
+
+def gstin_checksum_valid(value):
+    if not GSTIN_RE.fullmatch(value):
+        return False
+
+    checksum = 0
+    for index, character in enumerate(value[:14]):
+        product = GSTIN_ALPHABET.index(character) * (1 if index % 2 == 0 else 2)
+        checksum += product // 36 + product % 36
+    expected = GSTIN_ALPHABET[(36 - checksum % 36) % 36]
+    return value[14] == expected
+
+
+def _preprocess_image(image):
+    image = ImageOps.exif_transpose(image).convert("RGB")
+    gray = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2GRAY)
+    scale = min(2.0, max(1.0, 1600 / max(gray.shape)))
+    if scale > 1:
+        gray = cv2.resize(
+            gray,
+            None,
+            fx=scale,
+            fy=scale,
+            interpolation=cv2.INTER_CUBIC,
+        )
+    return cv2.createCLAHE(
+        clipLimit=2.0,
+        tileGridSize=(8, 8),
+    ).apply(gray)
+
+
+def _blur_variance(image):
+    image = ImageOps.exif_transpose(image).convert("RGB")
+    gray = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2GRAY)
+    return cv2.Laplacian(gray, cv2.CV_64F).var()
+
+
+def document_advisories(file_path):
+    notes = []
+    if str(file_path).lower().endswith(".pdf"):
+        import pypdfium2 as pdfium
+
+        document = pdfium.PdfDocument(file_path)
+        metadata = document.get_metadata_dict()
+        software = " ".join(
+            str(metadata.get(key, "") or "")
+            for key in ("Creator", "Producer")
+        )
+        if EDITING_SOFTWARE_RE.search(software):
+            notes.append(
+                "PDF metadata names editing software; inspect the original "
+                "document (advisory only)."
+            )
+        created = str(metadata.get("CreationDate", "") or "")
+        modified = str(metadata.get("ModDate", "") or "")
+        if created and modified and created != modified:
+            notes.append(
+                "PDF creation and modification dates differ; inspect the "
+                "original document (advisory only)."
+            )
+        if (
+            len(document)
+            and not document[0].get_textpage().get_text_range().strip()
+            and _blur_variance(document[0].render(scale=1).to_pil())
+            < BLUR_VARIANCE_THRESHOLD
+        ):
+            notes.append(
+                "First PDF page may be blurred; inspect the original "
+                "(advisory only)."
+            )
+        return notes
+
+    with Image.open(file_path) as opened:
+        software = str(opened.getexif().get(305, "") or "")
+        if EDITING_SOFTWARE_RE.search(software):
+            notes.append(
+                "Image metadata names editing software; inspect the original "
+                "photo (advisory only)."
+            )
+        if _blur_variance(opened) < BLUR_VARIANCE_THRESHOLD:
+            notes.append(
+                "Image may be blurred; inspect the original photo "
+                "(advisory only)."
+            )
+    return notes
+
+
+def _read_with_tesseract(image):
+    pytesseract.pytesseract.tesseract_cmd = (
+        os.environ.get("TESSERACT_CMD")
+        or shutil.which("tesseract")
+        or "tesseract"
+    )
+    return pytesseract.image_to_string(_preprocess_image(image))
 
 CATEGORY_KEYWORDS = {
-    "hotel": ["room", "check-in", "tariff", "lodging"],
-    "food": ["restaurant", "meal", "dine", "menu"],
-    "travel": ["ticket", "pnr", "flight", "train", "bus"],
+    "hotel": ["hotel", "room", "check-in", "tariff", "lodging", "resort"],
+    "food": ["restaurant", "meal", "dine", "menu", "cafe", "mess", "canteen"],
+    "travel": ["ticket", "pnr", "flight", "train", "bus", "railway"],
     "local_transport": ["taxi", "cab", "auto", "ride", "fare"],
 }
 
@@ -83,8 +184,11 @@ DATE_LABEL_RE = re.compile(
     rf"\b(?:biz\s*)?date\b\D*?({DATE_TOKEN})", re.IGNORECASE
 )
 NUM_DATE_RE = re.compile(rf"\b({DATE_TOKEN})\b")
-# Check-in / check-out dates are not the bill date
-SKIP_DATE_LINE_RE = re.compile(r"check[\s-]?(?:in|out)", re.IGNORECASE)
+# Hotel arrival and departure dates are not the bill date
+SKIP_DATE_LINE_RE = re.compile(
+    r"\b(?:check[\s-]?(?:in|out)|arrival|departure)\b",
+    re.IGNORECASE,
+)
 DATE_FORMATS = [
     "%d-%m-%Y", "%d-%m-%y",
     "%d-%b-%Y", "%d-%b-%y",
@@ -94,19 +198,38 @@ DATE_FORMATS = [
 ]
 
 def read_bill(image_path):
-    # PaddleOCR when asked for, with Tesseract as the safety net: a missing
-    # engine must not stop an upload, it should just read less.
-    if provider() == "paddle":
-        try:
-            from .ocr_paddle import read_text
+    if str(image_path).lower().endswith(".pdf"):
+        import pypdfium2 as pdfium
 
-            return read_text(image_path)
-        except Exception as exc:
-            logger.warning("PaddleOCR failed (%s); falling back to Tesseract", exc)
+        document = pdfium.PdfDocument(image_path)
+        if len(document) > 10:
+            logger.warning(
+                "PDF has %s pages; OCR is limited to the first 10",
+                len(document),
+            )
+        pages = []
+        for page_index in range(min(len(document), 10)):
+            page = document[page_index]
+            text = page.get_textpage().get_text_range()
+            if text.strip():
+                pages.append(text)
+            else:
+                image = page.render(scale=2).to_pil()
+                pages.append(_read_with_tesseract(image))
+        return "\n".join(pages)
 
-    # Open the image given by the caller and return the text Tesseract reads
-    image = Image.open(image_path)
-    return pytesseract.image_to_string(image)
+    with Image.open(image_path) as opened:
+        image = ImageOps.exif_transpose(opened).convert("RGB")
+        if provider() == "paddle":
+            try:
+                from .ocr_paddle import read_text
+
+                return read_text(np.asarray(image))
+            except Exception as exc:
+                logger.warning(
+                    "PaddleOCR failed (%s); falling back to Tesseract", exc
+                )
+        return _read_with_tesseract(image)
 
 
 def _normalise_gst(value):
@@ -133,7 +256,7 @@ def _normalise_gst(value):
     chars[13] = "Z"  # the GSTIN always carries Z here
     fixed = "".join(chars)
 
-    return fixed if GSTIN_RE.match(fixed) else None
+    return fixed if gstin_checksum_valid(fixed) else None
 
 
 # 15 alphanumeric characters, allowing the spaces and slashes the printer puts
@@ -314,12 +437,19 @@ def find_date(text):
     return None  # not found: field stays empty for manual entry
 
 def guess_category(text):
-    # Look for category keywords; return the first match, else None
+    # Suggest a category only when one category has the most keyword matches.
     lowered = text.lower()
-    for category, words in CATEGORY_KEYWORDS.items():
-        if any(re.search(rf"\b{w}\b", lowered) for w in words):
-            return category
-    return None
+    scores = {
+        category: sum(
+            bool(re.search(rf"\b{re.escape(word)}\b", lowered))
+            for word in words
+        )
+        for category, words in CATEGORY_KEYWORDS.items()
+    }
+    top = max(scores.values(), default=0)
+    if not top or list(scores.values()).count(top) != 1:
+        return None
+    return max(scores, key=scores.get)
 
 # A document header names the paper, not the business that issued it
 DOCUMENT_HEADER_RE = re.compile(

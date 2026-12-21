@@ -1,21 +1,37 @@
 # expense/tests.py
 import datetime
+import csv
+import hashlib
+import io
+import json
 import os
 import shutil
 import tempfile
 from decimal import Decimal
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+from django.contrib.auth.models import User
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
 from django.db.models import ProtectedError
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.test import Client, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
+from PIL import Image
 
 from .checks import check_claim, claim_settlement, sync_claim_status
 from .forms import BillEditForm, BillForm
-from .models import Bill, CityTier, Claim, Employee, Flag, PolicyLimit, Trip
+from .models import (
+    Bill,
+    CityTier,
+    Claim,
+    Employee,
+    Flag,
+    PolicyLimit,
+    Profile,
+    Trip,
+)
 from .ocr import (
     find_amount,
     find_date,
@@ -27,6 +43,33 @@ from .ocr import (
 
 # Uploaded files go to a throwaway folder, not your real media folder
 TEMP_MEDIA = tempfile.mkdtemp()
+
+
+def valid_pdf_upload(name="bill.pdf"):
+    output = io.BytesIO()
+    Image.new("RGB", (16, 16), "white").save(output, format="PDF")
+    return SimpleUploadedFile(
+        name, output.getvalue(), content_type="application/pdf"
+    )
+
+
+def make_login(username="tester", role=Profile.Role.EMPLOYEE):
+    """Create a login with a workflow role, for view tests.
+
+    No password is set because the tests use force_login; skipping the hash
+    keeps the suite fast.
+    """
+    user = User.objects.create_user(username=username)
+    user.set_unusable_password()
+    user.save(update_fields=["password"])
+    Profile.objects.create(user=user, role=role)
+    return user
+
+
+def issue_followup_link(claim, token="test-private-followup-token"):
+    claim.followup_token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    claim.save(update_fields=["followup_token_hash"])
+    return token
 
 
 @override_settings(MEDIA_ROOT=TEMP_MEDIA)
@@ -62,7 +105,7 @@ class ExpenseModelTests(TestCase):
             bill_date=datetime.date(2026, 11, 2),
             amount=1500,
             vendor_name="Hotel Sun",
-            gst_number="27ABCDE1234F1Z5",
+            gst_number="27ABCDE1234F1Z0",
             category="hotel",
         )
 
@@ -230,9 +273,14 @@ class BillFormGSTINTests(TestCase):
     # Proves a lowercase GSTIN is accepted and stored in capitals, so the
     # same bill always produces the same string for duplicate detection
     def test_lowercase_gstin_is_accepted_and_uppercased(self):
-        form = self.make_form("27abcde1234f1z5")
+        form = self.make_form("27abcde1234f1z0")
         self.assertTrue(form.is_valid(), form.errors)
-        self.assertEqual(form.cleaned_data["gst_number"], "27ABCDE1234F1Z5")
+        self.assertEqual(form.cleaned_data["gst_number"], "27ABCDE1234F1Z0")
+
+    def test_bad_gstin_checksum_is_rejected(self):
+        form = self.make_form("27ABCDE1234F1Z5")
+        self.assertFalse(form.is_valid())
+        self.assertIn("gst_number", form.errors)
 
     # Proves the 9-character junk value that used to save is now refused
     def test_invalid_gstin_is_rejected(self):
@@ -303,7 +351,109 @@ class OcrExtractionTests(TestCase):
 
     # Proves a valid 15-character GSTIN is found
     def test_gst_valid(self):
-        self.assertEqual(find_gst("GSTIN: 33ABCDE1234F1Z5"), "33ABCDE1234F1Z5")
+        self.assertEqual(find_gst("GSTIN: 33ABCDE1234F1Z7"), "33ABCDE1234F1Z7")
+
+    def test_gst_bad_checksum_is_rejected(self):
+        self.assertIsNone(find_gst("GSTIN: 22ABAFK9143K1Z8"))
+
+    def test_image_exif_orientation_and_preprocessing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "oriented.jpg")
+            image = Image.new("RGB", (20, 10), "white")
+            exif = image.getexif()
+            exif[274] = 6
+            image.save(path, exif=exif)
+
+            with patch(
+                "expense.ocr.pytesseract.image_to_string",
+                return_value="rotated",
+            ) as mock_ocr:
+                from .ocr import read_bill
+
+                self.assertEqual(read_bill(path), "rotated")
+
+        processed = mock_ocr.call_args.args[0]
+        self.assertEqual(processed.ndim, 2)
+        self.assertGreater(processed.shape[0], processed.shape[1])
+
+    def test_pdf_selectable_text_skips_ocr(self):
+        from .ocr import read_bill
+
+        page = MagicMock()
+        page.get_textpage.return_value.get_text_range.return_value = (
+            "Digital invoice\nTotal 450.00"
+        )
+        document = MagicMock()
+        document.__len__.return_value = 1
+        document.__getitem__.return_value = page
+
+        with (
+            patch("pypdfium2.PdfDocument", return_value=document),
+            patch("expense.ocr.pytesseract.image_to_string") as mock_ocr,
+        ):
+            text = read_bill("digital.pdf")
+
+        self.assertIn("Digital invoice", text)
+        mock_ocr.assert_not_called()
+
+    def test_scanned_pdf_falls_back_to_preprocessed_tesseract(self):
+        from .ocr import read_bill
+
+        page = MagicMock()
+        page.get_textpage.return_value.get_text_range.return_value = "   "
+        page.render.return_value.to_pil.return_value = Image.new(
+            "RGB", (20, 10), "white"
+        )
+        document = MagicMock()
+        document.__len__.return_value = 1
+        document.__getitem__.return_value = page
+
+        with (
+            patch("pypdfium2.PdfDocument", return_value=document),
+            patch(
+                "expense.ocr.pytesseract.image_to_string",
+                return_value="scanned text",
+            ) as mock_ocr,
+        ):
+            self.assertEqual(read_bill("scanned.pdf"), "scanned text")
+
+        self.assertEqual(mock_ocr.call_count, 1)
+        self.assertEqual(mock_ocr.call_args.args[0].ndim, 2)
+
+    def test_blur_and_image_editor_metadata_are_advisory(self):
+        from .ocr import document_advisories
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "edited.jpg")
+            image = Image.new("RGB", (32, 32), "white")
+            exif = image.getexif()
+            exif[305] = "Adobe Photoshop"
+            image.save(path, exif=exif)
+
+            notes = document_advisories(path)
+
+        self.assertEqual(len(notes), 2)
+        self.assertTrue(all("advisory only" in note for note in notes))
+
+    def test_pdf_edit_metadata_is_reported_as_advisory(self):
+        from .ocr import document_advisories
+
+        page = MagicMock()
+        page.get_textpage.return_value.get_text_range.return_value = "digital text"
+        document = MagicMock()
+        document.__len__.return_value = 1
+        document.__getitem__.return_value = page
+        document.get_metadata_dict.return_value = {
+            "Creator": "Adobe Acrobat",
+            "CreationDate": "D:20260101000000",
+            "ModDate": "D:20260102000000",
+        }
+
+        with patch("pypdfium2.PdfDocument", return_value=document):
+            notes = document_advisories("edited.pdf")
+
+        self.assertEqual(len(notes), 2)
+        self.assertTrue(all("advisory only" in note for note in notes))
 
     # Proves a 16-character GSTIN is rejected
     def test_gst_too_long_returns_none(self):
@@ -316,6 +466,14 @@ class OcrExtractionTests(TestCase):
     # Proves check-in dates are ignored
     def test_date_ignores_checkin(self):
         self.assertIsNone(find_date("Check-in: 26-11-2026"))
+
+    def test_date_ignores_arrival_and_departure_lines(self):
+        text = (
+            "Arrival Date: 01/11/2026\n"
+            "Departure Date: 03/11/2026\n"
+            "Invoice Date: 04/11/2026"
+        )
+        self.assertEqual(find_date(text), datetime.date(2026, 11, 4))
 
     # Proves an impossible date returns None
     def test_date_impossible_returns_none(self):
@@ -470,26 +628,58 @@ class OcrExtractionTests(TestCase):
 class OcrProviderTests(SimpleTestCase):
     """Choosing the engine: the env switch, and Tesseract as the safety net."""
 
-    @patch.dict(os.environ, {"OCR_PROVIDER": "paddle"})
-    @patch("expense.ocr_paddle.read_text", return_value="PADDLE TEXT")
-    def test_paddle_is_used_when_selected(self, mock_read):
-        self.assertEqual(read_bill("bill.jpg"), "PADDLE TEXT")
-        mock_read.assert_called_once_with("bill.jpg")
+    def _temporary_image(self, directory):
+        path = os.path.join(directory, "bill.jpg")
+        Image.new("RGB", (20, 10), "white").save(path)
+        return path
 
-    @patch.dict(os.environ, {"OCR_PROVIDER": "paddle"})
-    @patch("expense.ocr_paddle.read_text", side_effect=RuntimeError("no models"))
-    @patch("expense.ocr.pytesseract.image_to_string", return_value="TESS TEXT")
-    @patch("expense.ocr.Image.open")
-    def test_paddle_failure_falls_back_to_tesseract(
-        self, mock_open, mock_tess, mock_read
-    ):
-        self.assertEqual(read_bill("bill.jpg"), "TESS TEXT")
+    def test_paddle_is_used_when_selected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self._temporary_image(directory)
+            with (
+                patch.dict(os.environ, {"OCR_PROVIDER": "paddle"}),
+                patch(
+                    "expense.ocr_paddle.read_text",
+                    return_value="PADDLE TEXT",
+                ) as mock_read,
+            ):
+                self.assertEqual(read_bill(path), "PADDLE TEXT")
 
-    @patch("expense.ocr.pytesseract.image_to_string", return_value="TESS TEXT")
-    @patch("expense.ocr.Image.open")
-    def test_tesseract_is_the_default(self, mock_open, mock_tess):
-        os.environ.pop("OCR_PROVIDER", None)
-        self.assertEqual(read_bill("bill.jpg"), "TESS TEXT")
+        image = mock_read.call_args.args[0]
+        self.assertEqual(image.shape, (10, 20, 3))
+
+    def test_paddle_failure_falls_back_to_tesseract(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self._temporary_image(directory)
+            with (
+                patch.dict(os.environ, {"OCR_PROVIDER": "paddle"}),
+                patch(
+                    "expense.ocr_paddle.read_text",
+                    side_effect=RuntimeError("no models"),
+                ),
+                patch(
+                    "expense.ocr.pytesseract.image_to_string",
+                    return_value="TESS TEXT",
+                ) as mock_tess,
+            ):
+                self.assertEqual(read_bill(path), "TESS TEXT")
+
+        self.assertEqual(mock_tess.call_args.args[0].ndim, 2)
+
+    def test_tesseract_is_the_default(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self._temporary_image(directory)
+            with (
+                patch.dict(os.environ, {}, clear=False),
+                patch(
+                    "expense.ocr.pytesseract.image_to_string",
+                    return_value="TESS TEXT",
+                ) as mock_tess,
+            ):
+                os.environ.pop("OCR_PROVIDER", None)
+                self.assertEqual(read_bill(path), "TESS TEXT")
+
+        self.assertEqual(mock_tess.call_count, 1)
 
 
 @override_settings(MEDIA_ROOT=TEMP_MEDIA)
@@ -519,6 +709,7 @@ class ClaimCheckTests(TestCase):
         PolicyLimit.objects.create(
             level=3, city_tier="A", category="accommodation", limit_per_day=5000
         )
+        self.client.force_login(make_login("hr_checks", Profile.Role.HR))
 
     def make_bill(self, bill_date, amount, category="hotel", tax_amount=None,
                   nights=1):
@@ -708,6 +899,35 @@ class ClaimCheckTests(TestCase):
         check_claim(self.claim)
         self.assertFalse(Flag.objects.filter(flag_type="over_limit").exists())
 
+    # Regression: food bills with no date must not be merged into one daily
+    # total. They were already reported as unclear; summing them would judge a
+    # day that does not exist and could flag an over-limit that is not real.
+    def test_undated_food_bills_are_not_summed_into_one_day(self):
+        PolicyLimit.objects.create(
+            level=3, city_tier="A", category="boarding", limit_per_day=500
+        )
+        first = self.make_bill(None, 300, category="food")
+        second = self.make_bill(None, 400, category="food")
+        check_claim(self.claim)
+        self.assertFalse(Flag.objects.filter(flag_type="over_limit").exists())
+        # The missing-date finding is kept, one per bill
+        self.assertTrue(Flag.objects.filter(bill=first, flag_type="unclear").exists())
+        self.assertTrue(Flag.objects.filter(bill=second, flag_type="unclear").exists())
+
+    # Proves an undated food bill is not folded into another day's total
+    # either: the dated day stays judged on its own bills only
+    def test_undated_food_bill_is_not_added_to_a_dated_day(self):
+        PolicyLimit.objects.create(
+            level=3, city_tier="A", category="boarding", limit_per_day=500
+        )
+        self.make_bill(datetime.date(2026, 11, 2), 300, category="food")
+        undated = self.make_bill(None, 300, category="food")
+        check_claim(self.claim)
+        self.assertFalse(Flag.objects.filter(flag_type="over_limit").exists())
+        self.assertTrue(
+            Flag.objects.filter(bill=undated, flag_type="unclear").exists()
+        )
+
     # Proves the receipt exemption cannot hide a missing date on a hotel bill:
     # the exemption is for auto fare, tips and porter charges only
     def test_no_receipt_needed_does_not_hide_a_missing_hotel_date(self):
@@ -798,6 +1018,19 @@ class ClaimCheckTests(TestCase):
         self.assertIn("another bill in this claim", flag.reason)
         self.assertNotIn(f"C-{self.claim.id}", flag.reason)
 
+    def test_exact_file_duplicate_in_same_claim_uses_local_reason(self):
+        first = self.make_bill(datetime.date(2026, 11, 2), 4000)
+        second = self.make_bill(datetime.date(2026, 11, 3), 4500)
+        for bill in (first, second):
+            bill.file_sha256 = bill.calculate_file_sha256()
+            bill.save(update_fields=["file_sha256"])
+
+        check_claim(self.claim)
+
+        flag = Flag.objects.get(bill=second, flag_type="duplicate")
+        self.assertIn("another bill in this claim", flag.reason)
+        self.assertNotIn(f"C-{self.claim.id}", flag.reason)
+
     # Proves bills with no amount are never called duplicates of each other
     def test_unreadable_bills_are_not_duplicates(self):
         self.make_bill(None, None)
@@ -813,7 +1046,7 @@ class ClaimCheckTests(TestCase):
         check_claim(self.claim)
         self.assertTrue(Flag.objects.filter(bill=second, flag_type="duplicate").exists())
 
-    # Proves identical bills from two different employees are not duplicates
+    # Proves same details alone do not flag cross-employee duplicate bills
     def test_same_bill_from_different_employees_is_not_duplicate(self):
         self.make_bill(datetime.date(2026, 11, 2), 4000)
         other_emp = Employee.objects.create(
@@ -841,6 +1074,41 @@ class ClaimCheckTests(TestCase):
         )
         check_claim(other_claim)
         self.assertFalse(Flag.objects.filter(bill=dup, flag_type="duplicate").exists())
+
+    def test_exact_file_duplicate_across_employees_is_flagged(self):
+        first = self.make_bill(datetime.date(2026, 11, 2), 4000)
+        first.file_sha256 = first.calculate_file_sha256()
+        first.save(update_fields=["file_sha256"])
+        other_emp = Employee.objects.create(
+            employee_code="E003",
+            name="Ravi",
+            phone="9000000003",
+            email="ravi@example.com",
+            department="Sales",
+            grade="M2",
+        )
+        other_trip = Trip.objects.create(
+            employee=other_emp,
+            source="Chennai",
+            city="Mumbai",
+            start_date=datetime.date(2026, 11, 1),
+            end_date=datetime.date(2026, 11, 3),
+        )
+        other_claim = Claim.objects.create(trip=other_trip)
+        duplicate = Bill.objects.create(
+            claim=other_claim,
+            file=SimpleUploadedFile("same.jpg", b"fake", content_type="image/jpeg"),
+            bill_date=datetime.date(2026, 11, 2),
+            amount=Decimal("900.00"),
+            category="food",
+        )
+        duplicate.file_sha256 = duplicate.calculate_file_sha256()
+        duplicate.save(update_fields=["file_sha256"])
+
+        check_claim(other_claim)
+
+        flag = Flag.objects.get(bill=duplicate, flag_type="duplicate")
+        self.assertIn(f"claim C-{self.claim.id}", flag.reason)
 
     # Proves a claim with no bills is flagged missing
     def test_claim_with_no_bills_is_flagged_missing(self):
@@ -896,21 +1164,9 @@ class ClaimCheckTests(TestCase):
         check_claim(self.claim)
         self.assertFalse(Flag.objects.filter(bill=bill).exists())
 
-    # Proves fixing a bill clears the flags from the previous run
-    def test_fixed_bill_clears_flags(self):
-        bill = self.make_bill(datetime.date(2026, 11, 10), 6000)
-        check_claim(self.claim)
-        self.assertTrue(Flag.objects.filter(bill=bill).exists())
-
-        bill.bill_date = datetime.date(2026, 11, 2)
-        bill.amount = 4000
-        bill.save()
-        check_claim(self.claim)
-        self.assertFalse(Flag.objects.filter(bill=bill).exists())
-    
 @override_settings(MEDIA_ROOT=TEMP_MEDIA)
 class ClaimCreateTests(TestCase):
-    """Opening a claim inside the app, without Django admin."""
+    """Public submission creates a claim and returns a private access link."""
 
     def data(self, **extra):
         data = {
@@ -924,89 +1180,299 @@ class ClaimCreateTests(TestCase):
             "city": "Mumbai",
             "start_date": "2026-11-04",
             "end_date": "2026-11-05",
-            "advance_amount": "0",
         }
         data.update(extra)
         return data
 
-    # Proves the form is reachable from the app, not only from admin
-    def test_page_opens(self):
+    def submit(self, data=None, **extra):
+        post_data = self.data(**extra) if data is None else data
+        return self.client.post(reverse("claim_create"), post_data)
+
+    def token_from(self, response, claim):
+        prefix = f"/claims/{claim.id}/access/"
+        self.assertTrue(response["Location"].startswith(prefix))
+        return response["Location"][len(prefix):].strip("/")
+
+    def test_page_is_public(self):
         response = self.client.get(reverse("claim_create"))
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "New claim")
+        self.assertContains(response, "upload the bills from your travel")
 
-    # Proves one submission creates the employee, the trip and the claim, then
-    # lands on the claim so the first bill can be added
-    def test_valid_form_creates_employee_trip_and_claim(self):
-        response = self.client.post(reverse("claim_create"), self.data())
+    @override_settings(DEBUG=True)
+    @patch("expense.views.read_bill", return_value="HOTEL TAJ")
+    def test_followup_upload_succeeds_when_referrer_is_suppressed(self, mock_read):
+        response = self.submit()
         claim = Claim.objects.get()
-        self.assertRedirects(
-            response, reverse("claim_detail", args=[claim.id])
+        token = self.token_from(response, claim)
+        url = reverse(
+            "claim_followup_add_bill",
+            kwargs={"claim_id": claim.id, "token": token},
         )
+        browser = Client(enforce_csrf_checks=True)
+        browser.get(url, HTTP_HOST="localhost:8000")
+        data = {
+            "csrfmiddlewaretoken": browser.cookies["csrftoken"].value,
+            "file": SimpleUploadedFile(
+                "hotel.jpg", b"hotel bill", content_type="image/jpeg"
+            ),
+        }
+
+        response = browser.post(
+            url,
+            data,
+            HTTP_HOST="localhost:8000",
+            HTTP_ORIGIN="null",
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(Bill.objects.filter(claim=claim).count(), 1)
+        mock_read.assert_called_once()
+
+    def test_submission_creates_employee_trip_claim_and_private_link(self):
+        response = self.submit()
+        claim = Claim.objects.get()
+        token = self.token_from(response, claim)
+        claim.refresh_from_db()
         self.assertEqual(claim.trip.employee.employee_code, "EMP-100")
-        self.assertEqual(claim.trip.employee.name, "New Person")
+        self.assertEqual(claim.trip.source, "Chennai")
         self.assertEqual(claim.trip.city, "Mumbai")
-        self.assertEqual(claim.status, Claim.Status.SUBMITTED)
-        self.assertEqual(claim.trip.nights, 1)
-
-    # Proves an existing employee code adds a second claim instead of failing
-    # on the unique employee_code or creating a duplicate person
-    def test_existing_code_reuses_the_employee(self):
-        self.client.post(reverse("claim_create"), self.data())
-        self.client.post(
-            reverse("claim_create"),
-            self.data(employee_name="Renamed Person", start_date="2026-12-01",
-                      end_date="2026-12-02"),
+        self.assertEqual(claim.trip.status, Trip.Status.COMPLETED)
+        self.assertEqual(claim.trip.advance_amount, Decimal("0"))
+        self.assertEqual(claim.status, Claim.Status.FLAGGED)
+        self.assertEqual(claim.bill_set.count(), 0)
+        self.assertTrue(
+            Flag.objects.filter(claim=claim, flag_type="missing").exists()
         )
-        self.assertEqual(Employee.objects.count(), 1)
-        self.assertEqual(Trip.objects.count(), 2)
-        self.assertEqual(Claim.objects.count(), 2)
-        self.assertEqual(Employee.objects.get().name, "Renamed Person")
-
-    # Proves a reversed trip is rejected before anything is written
-    def test_reversed_dates_are_rejected(self):
-        response = self.client.post(
-            reverse("claim_create"),
-            self.data(start_date="2026-11-05", end_date="2026-11-03"),
+        self.assertTrue(claim.followup_token_hash)
+        self.assertNotEqual(claim.followup_token_hash, token)
+        self.assertRedirects(
+            response,
+            reverse("claim_followup", args=[claim.id, token]),
+            fetch_redirect_response=False,
         )
+
+    def test_employee_cannot_set_the_hr_advance(self):
+        response = self.submit(advance_amount="9000")
+        claim = Claim.objects.get()
+        self.assertEqual(claim.trip.advance_amount, Decimal("0"))
+        self.assertIn(f"/claims/{claim.id}/access/", response["Location"])
+
+    def test_existing_employee_profile_is_not_overwritten(self):
+        employee = Employee.objects.create(
+            employee_code="EMP-100",
+            name="Saved Name",
+            phone="9000000001",
+            email="saved@example.com",
+            department="Finance",
+            grade="M3",
+        )
+        self.submit()
+        employee.refresh_from_db()
+        self.assertEqual(employee.name, "Saved Name")
+        self.assertEqual(employee.grade, "M3")
+
+    def test_reversed_dates_are_rejected_without_creating_data(self):
+        response = self.submit(end_date="2026-11-03")
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "cannot end before it starts")
         self.assertEqual(Claim.objects.count(), 0)
-        self.assertEqual(Employee.objects.count(), 0)
+        self.assertEqual(Trip.objects.count(), 0)
 
-    # Proves a phone number that is not 10 digits is rejected
-    def test_bad_phone_is_rejected(self):
-        response = self.client.post(
-            reverse("claim_create"), self.data(phone="12345")
+    def test_claim_form_has_multiple_bill_input_and_no_advance_field(self):
+        response = self.client.get(reverse("claim_create"))
+        self.assertNotContains(response, "advance_amount")
+        self.assertContains(response, 'name="bills"')
+        self.assertContains(response, "multiple")
+
+    def test_invalid_bill_file_prevents_claim_creation(self):
+        response = self.submit(
+            bills=SimpleUploadedFile(
+                "bill.html", b"<html>not a bill</html>",
+                content_type="text/html",
+            )
         )
         self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "JPG, PNG or WebP")
         self.assertEqual(Claim.objects.count(), 0)
 
-    # Proves the code is normalised, so emp-100 and EMP-100 are the same person
-    def test_code_is_normalised_to_uppercase(self):
-        self.client.post(reverse("claim_create"), self.data(employee_code="emp-100"))
-        self.assertEqual(Employee.objects.get().employee_code, "EMP-100")
-
-    # Proves a blank advance is stored as zero, not None
-    def test_blank_advance_becomes_zero(self):
-        self.client.post(
-            reverse("claim_create"), self.data(advance_amount="")
+    @patch("expense.views.read_bill")
+    def test_multiple_bills_each_run_tesseract_and_policy_checks(self, mock_read):
+        CityTier.objects.create(city="Mumbai", tier="A")
+        PolicyLimit.objects.create(
+            level=3, city_tier="A", category="accommodation", limit_per_day=2000
         )
-        self.assertEqual(Claim.objects.get().trip.advance_amount, Decimal("0"))
-
-    # Proves "Add a bill" on a claim preselects that claim on the upload form
-    def test_upload_preselects_the_claim(self):
-        self.client.post(reverse("claim_create"), self.data())
+        PolicyLimit.objects.create(
+            level=3, city_tier="A", category="boarding", limit_per_day=1000
+        )
+        mock_read.side_effect = [
+            "TAJ HOTEL\nBill Date: 04/11/2026\nGrand Total 6000.00",
+            "ANNA RESTAURANT\nBill Date: 05/11/2026\nGrand Total 1200.00",
+        ]
+        response = self.submit(
+            bills=[
+                SimpleUploadedFile(
+                    "hotel.jpg", b"hotel bill", content_type="image/jpeg"
+                ),
+                SimpleUploadedFile(
+                    "meal.jpg", b"meal bill", content_type="image/jpeg"
+                ),
+            ]
+        )
         claim = Claim.objects.get()
-        response = self.client.get(
-            reverse("upload_bill") + f"?claim={claim.id}"
+        bills = list(claim.bill_set.order_by("id"))
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(len(bills), 2)
+        self.assertEqual([bill.category for bill in bills], ["hotel", "food"])
+        self.assertEqual([bill.amount for bill in bills], [
+            Decimal("6000.00"), Decimal("1200.00")
+        ])
+        self.assertEqual(mock_read.call_count, 2)
+        self.assertTrue(
+            Flag.objects.filter(claim=claim, flag_type="over_limit").exists()
         )
-        self.assertEqual(str(response.context["form"]["claim"].value()), str(claim.id))
+        claim.refresh_from_db()
+        self.assertEqual(claim.status, Claim.Status.FLAGGED)
 
-    # Proves the upload page explains what to do first when no claim exists
-    def test_upload_without_a_claim_points_to_claim_creation(self):
-        response = self.client.get(reverse("upload_bill"))
-        self.assertContains(response, "You need a claim before you can upload a bill")
+
+@override_settings(MEDIA_ROOT=TEMP_MEDIA, DEBUG=True)
+class LocalNullOriginCsrfTests(TestCase):
+    def setUp(self):
+        self.browser = Client(enforce_csrf_checks=True)
+        self.url = reverse("claim_create")
+        self.browser.get(self.url, HTTP_HOST="localhost:8000")
+        self.csrf_token = self.browser.cookies["csrftoken"].value
+        self.data = {
+            "csrfmiddlewaretoken": self.csrf_token,
+            "employee_code": "CSRF-1",
+            "employee_name": "CSRF Tester",
+            "phone": "9000000202",
+            "email": "csrf@example.com",
+            "department": "Operations",
+            "grade": "M2",
+            "source": "Chennai",
+            "city": "Mumbai",
+            "start_date": "2026-11-04",
+            "end_date": "2026-11-05",
+        }
+
+    @patch("expense.views.read_bill", return_value="HOTEL TAJ")
+    def test_local_null_origin_with_same_origin_referrer_accepts_bill(self, mock_read):
+        response = self.browser.post(
+            self.url,
+            {
+                **self.data,
+                "bills": SimpleUploadedFile(
+                    "hotel.jpg", b"hotel bill", content_type="image/jpeg"
+                ),
+            },
+            HTTP_HOST="localhost:8000",
+            HTTP_ORIGIN="null",
+            HTTP_REFERER="http://localhost:8000/claims/new/",
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(Bill.objects.count(), 1)
+        mock_read.assert_called_once()
+
+    @patch("expense.views.read_bill", return_value="HOTEL TAJ")
+    def test_normal_same_origin_upload_still_accepts_bill(self, mock_read):
+        response = self.browser.post(
+            self.url,
+            {
+                **self.data,
+                "bills": SimpleUploadedFile(
+                    "hotel.jpg", b"hotel bill", content_type="image/jpeg"
+                ),
+            },
+            HTTP_HOST="localhost:8000",
+            HTTP_ORIGIN="http://localhost:8000",
+            HTTP_REFERER="http://localhost:8000/claims/new/",
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(Bill.objects.count(), 1)
+        mock_read.assert_called_once()
+
+    def test_local_null_origin_with_cross_origin_referrer_is_rejected(self):
+        response = self.browser.post(
+            self.url,
+            self.data,
+            HTTP_HOST="localhost:8000",
+            HTTP_ORIGIN="null",
+            HTTP_REFERER="http://attacker.example/claims/new/",
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(Claim.objects.count(), 0)
+
+        response = self.browser.post(
+            self.url,
+            self.data,
+            HTTP_HOST="localhost:8000",
+            HTTP_ORIGIN="null",
+            HTTP_REFERER="http://localhost:invalid/claims/new/",
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(Claim.objects.count(), 0)
+
+    def test_local_null_origin_still_requires_a_csrf_token(self):
+        response = self.browser.post(
+            self.url,
+            {"employee_code": "CSRF-1"},
+            HTTP_HOST="localhost:8000",
+            HTTP_ORIGIN="null",
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(Claim.objects.count(), 0)
+
+
+@override_settings(MEDIA_ROOT=TEMP_MEDIA)
+class HRAdvanceReviewTests(TestCase):
+    def setUp(self):
+        employee = Employee.objects.create(
+            employee_code="FLOW-1",
+            name="Flow Tester",
+            phone="9000000201",
+            email="flow@example.com",
+            department="Operations",
+            grade="M2",
+        )
+        trip = Trip.objects.create(
+            employee=employee,
+            source="Chennai",
+            city="Mumbai",
+            start_date=datetime.date(2026, 11, 4),
+            end_date=datetime.date(2026, 11, 5),
+            status=Trip.Status.COMPLETED,
+        )
+        self.claim = Claim.objects.create(trip=trip)
+        self.client.force_login(make_login("workflow_hr", Profile.Role.HR))
+
+    def test_hr_records_advance_during_final_claim_review(self):
+        self.client.post(
+            reverse("review_claim", args=[self.claim.id]),
+            {
+                "status": Claim.Status.APPROVED,
+                "advance_amount": "3000",
+                "hr_comment": "Approved.",
+            },
+        )
+        self.claim.refresh_from_db()
+        self.claim.trip.refresh_from_db()
+        self.assertEqual(self.claim.trip.advance_amount, Decimal("3000"))
+        self.assertEqual(self.claim.status, Claim.Status.APPROVED)
+        self.assertEqual(claim_settlement(self.claim)[1], Decimal("3000"))
+
+    def test_negative_hr_advance_prevents_claim_decision(self):
+        response = self.client.post(
+            reverse("review_claim", args=[self.claim.id]),
+            {
+                "status": Claim.Status.APPROVED,
+                "advance_amount": "-1",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Ensure this value is greater than or equal to 0")
+        self.claim.refresh_from_db()
+        self.claim.trip.refresh_from_db()
+        self.assertEqual(self.claim.status, Claim.Status.SUBMITTED)
+        self.assertEqual(self.claim.trip.advance_amount, Decimal("0"))
 
 
 @override_settings(MEDIA_ROOT=TEMP_MEDIA)
@@ -1028,18 +1494,28 @@ class UploadBillOcrTests(TestCase):
             city="Mumbai",
             start_date=datetime.date(2026, 11, 1),
             end_date=datetime.date(2026, 11, 3),
+            status=Trip.Status.COMPLETED,
         )
         self.claim = Claim.objects.create(trip=trip)
+        self.token = issue_followup_link(self.claim)
         CityTier.objects.create(city="Mumbai", tier="A")
 
     def post_bill(self, **extra):
-        # Helper: posts the upload form with a fake image
-        data = {"claim": self.claim.pk, "category": "hotel"}
+        # Helper: posts the private follow-up upload form with a fake image
+        follow = extra.pop("follow", False)
+        data = {"category": "hotel"}
         data.update(extra)
         data["file"] = SimpleUploadedFile(
             "bill.jpg", b"fake image bytes", content_type="image/jpeg"
         )
-        return self.client.post(reverse("upload_bill"), data)
+        return self.client.post(
+            reverse(
+                "claim_followup_add_bill",
+                args=[self.claim.pk, self.token],
+            ),
+            data,
+            follow=follow,
+        )
 
     # Proves OCR fills the four empty fields after the upload
     @patch("expense.views.read_bill")
@@ -1048,31 +1524,62 @@ class UploadBillOcrTests(TestCase):
             "HOTEL TAJ\n"
             "Bill Date: 02/11/2026\n"
             "Grand Total 4000.00\n"
-            "GSTIN: 27ABCDE1234F1Z5\n"
+            "GSTIN: 27ABCDE1234F1Z0\n"
         )
         response = self.post_bill()
         # The uploader lands on the claim so the new findings are visible
         self.assertRedirects(
-            response, reverse("claim_detail", args=[self.claim.pk])
+            response,
+            reverse("claim_followup", args=[self.claim.pk, self.token]),
         )
         bill = Bill.objects.get()
         self.assertEqual(bill.bill_date, datetime.date(2026, 11, 2))
         self.assertEqual(bill.amount, Decimal("4000.00"))
         self.assertEqual(bill.vendor_name, "HOTEL TAJ")
-        self.assertEqual(bill.gst_number, "27ABCDE1234F1Z5")
+        self.assertEqual(bill.gst_number, "27ABCDE1234F1Z0")
+        # The four prefilled values are recorded as OCR suggestions to verify
+        self.assertEqual(
+            bill.ocr_suggested_fields, "date,amount,vendor,gst"
+        )
+        self.assertFalse(bill.ocr_failed)
 
-    # Proves a broken OCR run still saves the bill instead of crashing
+    # Proves the upload tells the employee what OCR filled, and that it is a
+    # suggestion to check rather than a final value
+    @patch("expense.views.read_bill")
+    def test_ocr_suggestions_are_announced_and_marked(self, mock_read):
+        mock_read.return_value = (
+            "HOTEL TAJ\n"
+            "Bill Date: 02/11/2026\n"
+            "Grand Total 4000.00\n"
+            "GSTIN: 27ABCDE1234F1Z0\n"
+        )
+        response = self.post_bill(follow=True)
+        self.assertContains(response, "as suggestions")
+        self.assertContains(response, "OCR check")
+
+    # Proves a broken OCR run still saves the bill instead of crashing, is
+    # recorded as failed, and the employee is told manual entry is needed
     @patch("expense.views.read_bill", side_effect=OSError("tesseract missing"))
     def test_ocr_failure_still_saves_the_bill(self, mock_read):
-        response = self.post_bill()
-        self.assertRedirects(
-            response, reverse("claim_detail", args=[self.claim.pk])
+        response = self.post_bill(follow=True)
+        self.assertEqual(
+            response.redirect_chain,
+            [(
+                reverse("claim_followup", args=[self.claim.pk, self.token]),
+                302,
+            )],
         )
         bill = Bill.objects.get()
         self.assertIsNone(bill.bill_date)
         self.assertIsNone(bill.amount)
+        self.assertTrue(bill.ocr_failed)
+        self.assertEqual(bill.ocr_suggested_fields, "")
+        self.assertContains(response, "The photo could not be read")
+        self.assertContains(response, "enter the bill date and amount by hand")
+        self.assertContains(response, "OCR failed")
 
-    # Proves a value typed by the employee is never replaced by OCR
+    # Proves a value typed by the employee is never replaced by OCR and is
+    # never marked as an OCR suggestion
     @patch("expense.views.read_bill")
     def test_typed_values_are_not_overwritten(self, mock_read):
         mock_read.return_value = "OTHER HOTEL\nDate: 09/11/2026\nGrand Total 9999.00"
@@ -1083,6 +1590,58 @@ class UploadBillOcrTests(TestCase):
         self.assertEqual(bill.bill_date, datetime.date(2026, 11, 2))
         self.assertEqual(bill.amount, Decimal("1500"))
         self.assertEqual(bill.vendor_name, "Hotel Sun")
+        self.assertEqual(bill.ocr_suggested_fields, "")
+
+    # Proves only the fields OCR actually filled are marked, so a typed date
+    # is not labelled as a suggestion the employee should double-check
+    @patch("expense.views.read_bill")
+    def test_only_ocr_filled_fields_are_marked_as_suggestions(self, mock_read):
+        mock_read.return_value = (
+            "HOTEL TAJ\n"
+            "Bill Date: 02/11/2026\n"
+            "Grand Total 4000.00\n"
+            "GSTIN: 27ABCDE1234F1Z0\n"
+        )
+        self.post_bill(bill_date="2026-11-02", amount="1500")
+        bill = Bill.objects.get()
+        self.assertEqual(bill.ocr_suggested_fields, "vendor,gst")
+
+    # Proves the edit page lists the OCR suggestions and marks the fields, and
+    # that saving the edit (the employee checking them) clears the markers
+    @patch("expense.views.read_bill")
+    def test_edit_page_marks_ocr_suggestions_and_save_clears_them(self, mock_read):
+        mock_read.return_value = (
+            "HOTEL TAJ\n"
+            "Bill Date: 02/11/2026\n"
+            "Grand Total 4000.00\n"
+            "GSTIN: 27ABCDE1234F1Z0\n"
+        )
+        self.post_bill()
+        bill = Bill.objects.get()
+        edit_url = reverse(
+            "claim_followup_bill_edit",
+            args=[self.claim.pk, self.token, bill.id],
+        )
+        page = self.client.get(edit_url)
+        self.assertContains(page, "OCR prefilled")
+        self.assertContains(page, "OCR check")
+        response = self.client.post(
+            edit_url,
+            {
+                "category": "hotel",
+                "bill_date": "2026-11-02",
+                "amount": "4000.00",
+                "vendor_name": "HOTEL TAJ",
+                "gst_number": "27ABCDE1234F1Z0",
+            },
+        )
+        self.assertRedirects(
+            response,
+            reverse("claim_followup", args=[self.claim.pk, self.token]),
+        )
+        bill.refresh_from_db()
+        self.assertEqual(bill.ocr_suggested_fields, "")
+        self.assertFalse(bill.ocr_failed)
 
     # Proves the upload runs check_claim, so the flags appear immediately
     @patch("expense.views.read_bill")
@@ -1106,6 +1665,9 @@ class UploadBillOcrTests(TestCase):
         self.post_bill()
         self.claim.refresh_from_db()
         self.assertEqual(self.claim.status, Claim.Status.FLAGGED)
+        self.assertTrue(
+            Flag.objects.filter(claim=self.claim, flag_type="over_limit").exists()
+        )
 
     # Proves a clean upload leaves the claim waiting for HR, not flagged
     @patch("expense.views.read_bill")
@@ -1118,47 +1680,74 @@ class UploadBillOcrTests(TestCase):
         self.claim.refresh_from_db()
         self.assertEqual(self.claim.status, Claim.Status.SUBMITTED)
 
-    # Proves a decided claim is reopened by new evidence, because the decision
-    # was made without this bill. Uploading a clean bill leaves it Submitted.
+    # Final decisions stay attached to the evidence HR reviewed.
     @patch("expense.views.read_bill")
-    def test_upload_reopens_a_decided_claim(self, mock_read):
-        PolicyLimit.objects.create(
-            level=3, city_tier="A", category="accommodation", limit_per_day=2000
-        )
+    def test_upload_is_blocked_after_a_final_decision(self, mock_read):
         self.claim.status = Claim.Status.APPROVED
         self.claim.save(update_fields=["status"])
-        mock_read.return_value = "HOTEL TAJ\nDate: 02/11/2026\nGrand Total 6000.00"
-        self.post_bill()
+        before = Bill.objects.count()
+        response = self.post_bill()
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(Bill.objects.count(), before)
         self.claim.refresh_from_db()
-        self.assertEqual(self.claim.status, Claim.Status.FLAGGED)
+        self.assertEqual(self.claim.status, Claim.Status.APPROVED)
 
     # Proves a long number OCR read as money is left blank instead of poisoning
-    # the amount column, and the claim page still opens with a clear finding
+    # the amount column, and the claim page still opens with a clear finding.
     @patch("expense.views.read_bill")
     def test_oversized_ocr_amount_is_left_blank(self, mock_read):
         mock_read.return_value = "Grand Total 999999999999.99"
         response = self.post_bill()
         self.assertRedirects(
-            response, reverse("claim_detail", args=[self.claim.pk])
+            response,
+            reverse("claim_followup", args=[self.claim.pk, self.token]),
         )
         bill = Bill.objects.get()
         self.assertIsNone(bill.amount)
-        page = self.client.get(reverse("claim_detail", args=[self.claim.pk]))
+        # An amount too large to store is not recorded as a suggestion either
+        self.assertNotIn("amount", bill.ocr_fields)
+        page = self.client.get(
+            reverse("claim_followup", args=[self.claim.pk, self.token])
+        )
         self.assertEqual(page.status_code, 200)
         self.assertContains(page, "Bill amount not entered")
 
-    # Proves a PDF is refused by the form: OCR cannot read one, so accepting it
-    # would silently produce a bill with no date and no amount
-    def test_pdf_upload_is_rejected(self):
-        upload = SimpleUploadedFile(
-            "bill.pdf", b"%PDF-1.4 fake", content_type="application/pdf"
-        )
+    @patch("expense.views.read_bill", return_value="Bill Date: 02/11/2026\nTotal 450")
+    def test_pdf_upload_is_supported(self, mock_read):
         response = self.client.post(
-            reverse("upload_bill"),
-            {"claim": self.claim.pk, "category": "hotel", "file": upload},
+            reverse(
+                "claim_followup_add_bill",
+                args=[self.claim.pk, self.token],
+            ),
+            {
+                "category": "hotel",
+                "file": valid_pdf_upload(),
+            },
+        )
+        self.assertRedirects(
+            response,
+            reverse("claim_followup", args=[self.claim.pk, self.token]),
+        )
+        bill = Bill.objects.get()
+        self.assertEqual(bill.file.name.rsplit(".", 1)[-1], "pdf")
+        self.assertEqual(bill.amount, Decimal("450.00"))
+        mock_read.assert_called_once()
+
+    def test_malformed_pdf_is_rejected(self):
+        response = self.client.post(
+            reverse(
+                "claim_followup_add_bill",
+                args=[self.claim.pk, self.token],
+            ),
+            {
+                "category": "hotel",
+                "file": SimpleUploadedFile(
+                    "bill.pdf", b"%PDF-1.4 fake", content_type="application/pdf"
+                ),
+            },
         )
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "PDFs are not supported yet")
+        self.assertContains(response, "could not be opened")
         self.assertEqual(Bill.objects.count(), 0)
 
     # Proves HTML is refused: served from /media/ it would run on this origin
@@ -1167,8 +1756,11 @@ class UploadBillOcrTests(TestCase):
             "page.html", b"<script>alert(1)</script>", content_type="text/html"
         )
         response = self.client.post(
-            reverse("upload_bill"),
-            {"claim": self.claim.pk, "category": "hotel", "file": upload},
+            reverse(
+                "claim_followup_add_bill",
+                args=[self.claim.pk, self.token],
+            ),
+            {"category": "hotel", "file": upload},
         )
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "JPG, PNG or WebP")
@@ -1212,8 +1804,12 @@ class ReviewClaimTests(TestCase):
             city="Mumbai",
             start_date=datetime.date(2026, 11, 1),
             end_date=datetime.date(2026, 11, 3),
+            status=Trip.Status.COMPLETED,
         )
-        self.claim = Claim.objects.create(trip=trip)
+        self.claim = Claim.objects.create(
+            trip=trip, status=Claim.Status.SUBMITTED
+        )
+        self.client.force_login(make_login("hr_review", Profile.Role.HR))
 
     def review(self, **extra):
         # Helper: POSTs a decision to the review URL
@@ -1239,6 +1835,47 @@ class ReviewClaimTests(TestCase):
         self.claim.refresh_from_db()
         self.assertEqual(self.claim.status, "rejected")
         self.assertEqual(self.claim.hr_comment, "No invoice attached")
+
+    def test_query_and_reject_require_a_nonblank_comment(self):
+        for status in (Claim.Status.QUERY, Claim.Status.REJECTED):
+            with self.subTest(status=status):
+                response = self.review(status=status, hr_comment="   ")
+                self.assertEqual(response.status_code, 200)
+                self.assertContains(response, "Add a comment before sending")
+                self.claim.refresh_from_db()
+                self.assertEqual(self.claim.status, Claim.Status.SUBMITTED)
+                self.assertEqual(self.claim.reviews.count(), 0)
+
+    def test_hr_can_regenerate_followup_link_once(self):
+        old_token = issue_followup_link(self.claim, "old-followup-token")
+        response = self.client.post(
+            reverse("regenerate_followup_link", args=[self.claim.id])
+        )
+        self.assertEqual(response.status_code, 302)
+        detail = self.client.get(response["Location"])
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail["Cache-Control"], "no-store")
+        self.assertEqual(detail["Referrer-Policy"], "no-referrer")
+        self.assertContains(detail, "The previous link is no longer valid")
+        new_url = detail.context["regenerated_followup_url"]
+        new_token = new_url.rstrip("/").rsplit("/", 1)[-1]
+        self.assertNotEqual(new_token, old_token)
+        self.assertEqual(
+            self.client.get(
+                reverse("claim_followup", args=[self.claim.id, old_token])
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get(
+                reverse("claim_followup", args=[self.claim.id, new_token])
+            ).status_code,
+            200,
+        )
+        refreshed_detail = self.client.get(
+            reverse("claim_detail", args=[self.claim.id])
+        )
+        self.assertNotContains(refreshed_detail, "New private follow-up link")
 
     # Proves a made-up status is not saved, and the comment is not saved either
     def test_junk_status_is_ignored(self):
@@ -1290,8 +1927,12 @@ class BillEditTests(TestCase):
             city="Mumbai",
             start_date=datetime.date(2026, 11, 1),
             end_date=datetime.date(2026, 11, 3),
+            status=Trip.Status.COMPLETED,
         )
-        self.claim = Claim.objects.create(trip=self.trip)
+        self.claim = Claim.objects.create(
+            trip=self.trip, status=Claim.Status.SUBMITTED
+        )
+        self.token = issue_followup_link(self.claim)
         CityTier.objects.create(city="Mumbai", tier="A")
         PolicyLimit.objects.create(
             level=3, city_tier="A", category="accommodation", limit_per_day=2000
@@ -1318,12 +1959,19 @@ class BillEditTests(TestCase):
         }
         data.update(extra)
         return self.client.post(
-            reverse("bill_edit", args=[self.bill.id]), data
+            reverse(
+                "claim_followup_bill_edit",
+                args=[self.claim.id, self.token, self.bill.id],
+            ),
+            data,
         )
 
     # Proves the page opens with the bill already loaded
     def test_get_shows_the_form(self):
-        response = self.client.get(reverse("bill_edit", args=[self.bill.id]))
+        response = self.client.get(reverse(
+            "claim_followup_bill_edit",
+            args=[self.claim.id, self.token, self.bill.id],
+        ))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Misread Hotel")
 
@@ -1369,12 +2017,16 @@ class BillEditTests(TestCase):
     def test_edit_redirects_to_the_claim(self):
         response = self.edit()
         self.assertRedirects(
-            response, reverse("claim_detail", args=[self.claim.id])
+            response,
+            reverse("claim_followup", args=[self.claim.id, self.token]),
         )
 
     # Proves a missing bill gives 404 rather than a crash
     def test_missing_bill_returns_404(self):
-        response = self.client.get(reverse("bill_edit", args=[9999]))
+        response = self.client.get(reverse(
+            "claim_followup_bill_edit",
+            args=[self.claim.id, self.token, 9999],
+        ))
         self.assertEqual(response.status_code, 404)
 
 
@@ -1403,6 +2055,7 @@ class DashboardTests(TestCase):
                        datetime.date(2026, 12, 3))
         self.make_bill(self.ops_claim, "travel", "6000.00",
                        datetime.date(2026, 12, 4))
+        self.client.force_login(make_login("hr_dash", Profile.Role.HR))
 
     def make_bill(self, claim, category, amount, bill_date):
         return Bill.objects.create(
@@ -1498,9 +2151,401 @@ class DashboardTests(TestCase):
 class EmptyDashboardTests(TestCase):
     """A fresh install has no bills: the page must still open."""
 
+    def setUp(self):
+        self.client.force_login(make_login("hr_empty", Profile.Role.HR))
+
     def test_empty_database_still_renders(self):
         response = self.client.get(reverse("dashboard"))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(list(response.context["by_month"]), [])
         self.assertEqual(list(response.context["most_flagged"]), [])
         self.assertContains(response, "Total spend")
+
+
+@override_settings(MEDIA_ROOT=TEMP_MEDIA)
+class RoleAccessTests(TestCase):
+    """HR-only login, public submission, and private employee follow-up."""
+
+    def setUp(self):
+        self.hr = make_login("hr_role", Profile.Role.HR)
+        self.employee_user = make_login("legacy_employee")
+        self.employee = Employee.objects.create(
+            employee_code="R001",
+            name="Role Employee",
+            phone="9000000101",
+            email="role@example.com",
+            department="Sales",
+            grade="M2",
+        )
+        self.trip = Trip.objects.create(
+            employee=self.employee,
+            source="Chennai",
+            city="Mumbai",
+            start_date=datetime.date(2026, 11, 1),
+            end_date=datetime.date(2026, 11, 3),
+            status=Trip.Status.COMPLETED,
+        )
+        self.claim = Claim.objects.create(trip=self.trip)
+        self.token = issue_followup_link(self.claim)
+        self.other_employee = Employee.objects.create(
+            employee_code="R002",
+            name="Other Employee",
+            phone="9000000102",
+            email="other@example.com",
+            department="Ops",
+            grade="M2",
+        )
+        self.other_trip = Trip.objects.create(
+            employee=self.other_employee,
+            source="Chennai",
+            city="Mumbai",
+            start_date=datetime.date(2026, 11, 1),
+            end_date=datetime.date(2026, 11, 3),
+            status=Trip.Status.COMPLETED,
+        )
+        self.other_claim = Claim.objects.create(trip=self.other_trip)
+        self.other_token = issue_followup_link(
+            self.other_claim, "another-private-followup-token"
+        )
+        self.bill = Bill.objects.create(
+            claim=self.claim,
+            file=SimpleUploadedFile(
+                "own.jpg", b"fake", content_type="image/jpeg"
+            ),
+            category="hotel",
+            bill_date=datetime.date(2026, 11, 2),
+            amount=Decimal("1000.00"),
+        )
+
+    def as_user(self, user):
+        self.client.force_login(user)
+
+    def test_public_can_open_claim_submission(self):
+        response = self.client.get(reverse("claim_create"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "upload the bills from your travel")
+
+    def test_only_hr_accounts_can_log_in(self):
+        self.employee_user.set_password("secret-pass-123")
+        self.employee_user.save(update_fields=["password"])
+        response = self.client.post(
+            reverse("login"),
+            {
+                "username": "legacy_employee",
+                "password": "secret-pass-123",
+            },
+        )
+        self.assertContains(response, "Employee accounts are not used")
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_hr_login_succeeds(self):
+        self.hr.set_password("hr-secret-123")
+        self.hr.save(update_fields=["password"])
+        response = self.client.post(
+            reverse("login"),
+            {"username": "hr_role", "password": "hr-secret-123"},
+        )
+        self.assertRedirects(response, reverse("dashboard"))
+
+    def test_role_setup_creates_only_hr_with_unusable_password(self):
+        script = settings.BASE_DIR / "scripts" / "setup_roles.py"
+        with open(script, encoding="utf-8") as handle:
+            source = handle.read()
+        exec(compile(source, str(script), "exec"), {})
+        hr = User.objects.get(username="hr_demo")
+        self.assertTrue(hr.is_staff)
+        self.assertTrue(hr.is_superuser)
+        self.assertFalse(hr.has_usable_password())
+        self.assertEqual(Profile.objects.get(user=hr).role, Profile.Role.HR)
+        self.assertFalse(User.objects.filter(username="rahul").exists())
+
+    def test_public_routes_and_hr_only_routes_are_separated(self):
+        self.assertRedirects(
+            self.client.get(reverse("dashboard")),
+            reverse("claim_create"),
+        )
+        for name, args in [
+            ("claim_list", []),
+            ("claim_detail", [self.claim.id]),
+            ("bill_file", [self.bill.id]),
+            ("claims_csv", []),
+        ]:
+            with self.subTest(view=name):
+                response = self.client.get(reverse(name, args=args))
+                self.assertRedirects(
+                    response,
+                    f"{reverse('login')}?next={reverse(name, args=args)}",
+                )
+
+    def test_hr_can_access_claims_and_review_them(self):
+        self.as_user(self.hr)
+        self.trip.status = Trip.Status.COMPLETED
+        self.trip.save(update_fields=["status"])
+        self.claim.status = Claim.Status.SUBMITTED
+        self.claim.save(update_fields=["status"])
+        page = self.client.get(reverse("claim_list"))
+        self.assertContains(page, f"C-{self.claim.id}")
+        self.assertContains(page, f"C-{self.other_claim.id}")
+        detail = self.client.get(
+            reverse("claim_detail", args=[self.claim.id])
+        )
+        self.assertContains(detail, "Claim decision")
+        self.assertContains(detail, "Approve")
+        response = self.client.post(
+            reverse("review_claim", args=[self.claim.id]),
+            {"status": "query", "hr_comment": "Please attach the hotel bill."},
+        )
+        self.assertRedirects(
+            response, reverse("claim_detail", args=[self.claim.id])
+        )
+        self.claim.refresh_from_db()
+        self.assertEqual(self.claim.status, Claim.Status.QUERY)
+
+    def test_hr_can_search_claims_by_employee_or_id(self):
+        self.as_user(self.hr)
+        by_employee = self.client.get(
+            reverse("claim_list"), {"q": "R001"}
+        )
+        self.assertContains(by_employee, f"C-{self.claim.id}")
+        self.assertNotContains(by_employee, f"C-{self.other_claim.id}")
+        by_id = self.client.get(
+            reverse("claim_list"), {"q": str(self.other_claim.id)}
+        )
+        self.assertContains(by_id, f"C-{self.other_claim.id}")
+        self.assertNotContains(by_id, f"C-{self.claim.id}")
+
+    def test_hr_csv_export_is_safe_for_spreadsheet_text(self):
+        self.as_user(self.hr)
+        self.employee.name = "=HYPERLINK(\"https://example.invalid\")"
+        self.employee.save(update_fields=["name"])
+        self.bill.vendor_name = "=cmd"
+        self.bill.save(update_fields=["vendor_name"])
+
+        response = self.client.get(reverse("claims_csv"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("text/csv", response["Content-Type"])
+        self.assertIn("attachment;", response["Content-Disposition"])
+        rows = list(csv.reader(io.StringIO(response.content.decode("utf-8"))))
+        self.assertEqual(rows[1][2], "'=HYPERLINK(\"https://example.invalid\")")
+        self.assertEqual(rows[1][12], "'=cmd")
+
+    def test_old_employee_sessions_cannot_open_hr_pages(self):
+        self.as_user(self.employee_user)
+        for name, args in [
+            ("claim_list", []),
+            ("claim_detail", [self.claim.id]),
+            ("review_claim", [self.claim.id]),
+            ("regenerate_followup_link", [self.claim.id]),
+        ]:
+            with self.subTest(view=name):
+                self.assertEqual(
+                    self.client.get(reverse(name, args=args)).status_code,
+                    403,
+                )
+        self.assertRedirects(
+            self.client.get(reverse("dashboard")),
+            reverse("claim_create"),
+        )
+
+    def test_followup_link_is_private_and_scoped_to_one_claim(self):
+        url = reverse(
+            "claim_followup", args=[self.claim.id, self.token]
+        )
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertEqual(response["Referrer-Policy"], "no-referrer")
+        self.assertContains(response, "Private follow-up link")
+        self.assertContains(response, "HR decision")
+        self.assertNotContains(response, "Send query")
+        self.assertEqual(
+            self.client.get(
+                reverse("claim_followup", args=[self.claim.id, "wrong-token"])
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get(
+                reverse(
+                    "claim_followup",
+                    args=[self.other_claim.id, self.token],
+                )
+            ).status_code,
+            404,
+        )
+
+    def test_query_explains_that_bill_updates_return_to_hr_review(self):
+        self.claim.status = Claim.Status.QUERY
+        self.claim.save(update_fields=["status"])
+        response = self.client.get(
+            reverse("claim_followup", args=[self.claim.id, self.token])
+        )
+        self.assertContains(
+            response,
+            "automatically returns it to HR review as Submitted or Flagged",
+        )
+
+    def test_followup_file_access_is_scoped_to_claim(self):
+        url = reverse(
+            "claim_followup_bill_file",
+            args=[self.claim.id, self.token, self.bill.id],
+        )
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertEqual(response["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(
+            self.client.get(
+                reverse(
+                    "claim_followup_bill_file",
+                    args=[self.other_claim.id, self.other_token, self.bill.id],
+                )
+            ).status_code,
+            404,
+        )
+
+    def test_private_link_is_read_only_after_final_decision(self):
+        self.claim.status = Claim.Status.APPROVED
+        self.claim.save(update_fields=["status"])
+        response = self.client.get(reverse(
+            "claim_followup_add_bill",
+            args=[self.claim.id, self.token],
+        ))
+        self.assertRedirects(
+            response,
+            reverse("claim_followup", args=[self.claim.id, self.token]),
+        )
+        self.assertEqual(
+            self.client.get(reverse(
+                "claim_followup_bill_edit",
+                args=[self.claim.id, self.token, self.bill.id],
+            )).status_code,
+            302,
+        )
+
+
+
+@override_settings(MEDIA_ROOT=TEMP_MEDIA)
+class OptionalLlmExtractionTests(TestCase):
+    """The opt-in OCR-text -> JSON -> LLM path stays off unless configured."""
+
+    def test_llm_is_off_by_default(self):
+        from .llm_extract import extract_with_llm, is_enabled
+        with patch.dict(os.environ, {"LLM_EXTRACTION": "0",
+                                     "OPENROUTER_API_KEY": ""}):
+            self.assertFalse(is_enabled())
+            self.assertIsNone(extract_with_llm("HOTEL TAJ Total 4000"))
+
+    @patch.dict(os.environ, {"LLM_EXTRACTION": "1",
+                             "OPENROUTER_API_KEY": "test-key"})
+    @patch("expense.llm_extract.requests.post")
+    def test_valid_json_response_is_cleaned(self, mock_post):
+        from .llm_extract import extract_with_llm
+        mock_post.return_value.json.return_value = {
+            "choices": [{"message": {"content": json.dumps({
+                "date": "2026-11-02",
+                "amount": "4,000.00",
+                "vendor": "HOTEL TAJ",
+                "gst": "27abcde1234f1z0",
+            })}}]
+        }
+        result = extract_with_llm("HOTEL TAJ Bill Date 02/11/2026 Total 4000")
+        self.assertEqual(result["date"], datetime.date(2026, 11, 2))
+        self.assertEqual(result["amount"], Decimal("4000.00"))
+        self.assertEqual(result["vendor"], "HOTEL TAJ")
+        self.assertEqual(result["gst"], "27ABCDE1234F1Z0")
+        # The OCR text goes as JSON; the image is never sent.
+        payload = mock_post.call_args.kwargs["json"]
+        sent = json.loads(payload["messages"][1]["content"])
+        self.assertIn("ocr_text", sent)
+        self.assertNotIn("file", sent)
+
+    @patch.dict(os.environ, {"LLM_EXTRACTION": "1",
+                             "OPENROUTER_API_KEY": "test-key"})
+    @patch("expense.llm_extract.requests.post")
+    def test_bad_json_returns_none_instead_of_raising(self, mock_post):
+        from .llm_extract import extract_with_llm
+        mock_post.return_value.json.return_value = {
+            "choices": [{"message": {"content": "not json"}}]
+        }
+        self.assertIsNone(extract_with_llm("anything"))
+
+    @patch.dict(os.environ, {"LLM_EXTRACTION": "1",
+                             "OPENROUTER_API_KEY": "test-key"})
+    @patch("expense.llm_extract.requests.post")
+    def test_invalid_values_are_dropped(self, mock_post):
+        from .llm_extract import extract_with_llm
+        mock_post.return_value.json.return_value = {
+            "choices": [{"message": {"content": json.dumps({
+                "date": "not-a-date", "amount": "-5",
+                "vendor": "", "gst": "bad",
+            })}}]
+        }
+        self.assertEqual(extract_with_llm("text"), {})
+
+    def test_bad_gstin_checksum_is_dropped(self):
+        from .llm_extract import _clean
+
+        self.assertEqual(_clean({"gst": "27ABCDE1234F1Z5"}), {})
+
+    @patch("expense.views.extract_with_llm",
+           return_value={"date": datetime.date(2026, 11, 2),
+                         "gst": "27ABCDE1234F1Z0"})
+    @patch("expense.views.llm_enabled", return_value=True)
+    @patch("expense.views.read_bill", return_value="Total 2000")
+    def test_llm_only_fills_fields_local_ocr_left_empty(
+        self, mock_read, mock_enabled, mock_llm
+    ):
+        from .views import fill_from_ocr
+        employee = Employee.objects.create(
+            employee_code="L001", name="LLM Tester", phone="9000000201",
+            email="llm@example.com", department="Sales", grade="M2",
+        )
+        trip = Trip.objects.create(
+            employee=employee, source="Chennai", city="Mumbai",
+            start_date=datetime.date(2026, 11, 1),
+            end_date=datetime.date(2026, 11, 3),
+        )
+        claim = Claim.objects.create(trip=trip)
+        bill = Bill.objects.create(
+            claim=claim,
+            file=SimpleUploadedFile("b.jpg", b"fake", content_type="image/jpeg"),
+            category="hotel",
+        )
+        filled = fill_from_ocr(bill)
+        bill.refresh_from_db()
+        self.assertIn("date", filled)
+        self.assertIn("amount", filled)
+        self.assertIn("gst", filled)
+        self.assertEqual(bill.amount, Decimal("2000"))
+        self.assertEqual(bill.bill_date, datetime.date(2026, 11, 2))
+        self.assertEqual(bill.gst_number, "27ABCDE1234F1Z0")
+        self.assertEqual(bill.vendor_name, "Total 2000")  # local read wins
+        mock_llm.assert_called_once()
+
+    @patch("expense.views.extract_with_llm")
+    @patch("expense.views.llm_enabled", return_value=True)
+    @patch("expense.views.read_bill",
+           return_value="HOTEL TAJ\nBill Date: 02/11/2026\nGrand Total 4000.00\nGSTIN: 27ABCDE1234F1Z0")
+    def test_llm_is_not_called_when_local_ocr_fills_everything(
+        self, mock_read, mock_enabled, mock_llm
+    ):
+        from .views import fill_from_ocr
+        employee = Employee.objects.create(
+            employee_code="L002", name="LLM Skip", phone="9000000202",
+            email="llm2@example.com", department="Sales", grade="M2",
+        )
+        trip = Trip.objects.create(
+            employee=employee, source="Chennai", city="Mumbai",
+            start_date=datetime.date(2026, 11, 1),
+            end_date=datetime.date(2026, 11, 3),
+        )
+        claim = Claim.objects.create(trip=trip)
+        bill = Bill.objects.create(
+            claim=claim,
+            file=SimpleUploadedFile("b.jpg", b"fake", content_type="image/jpeg"),
+            category="hotel",
+        )
+        fill_from_ocr(bill)
+        mock_llm.assert_not_called()

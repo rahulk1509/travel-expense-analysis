@@ -3,7 +3,11 @@
 {% block title %}Edit bill · C-{{ bill.claim.id }}{% endblock %}
 
 {% block content %}
-<a class="backlink" href="{% url 'claim_detail' bill.claim.id %}">← Claim C-{{ bill.claim.id }}</a>
+{% if followup_token %}
+  <a class="backlink" href="{% url 'claim_followup' bill.claim.id followup_token %}">← Claim C-{{ bill.claim.id }}</a>
+{% else %}
+  <a class="backlink" href="{% url 'claim_detail' bill.claim.id %}">← Claim C-{{ bill.claim.id }}</a>
+{% endif %}
 
 <div class="page-head">
   <div>
@@ -12,10 +16,21 @@
     <p class="page-meta">
       {{ bill.get_category_display }} for {{ bill.claim.trip.employee.name }} ·
       {{ bill.claim.trip.source }} to {{ bill.claim.trip.city }}.
-      Saving re-runs the policy check on the whole claim.
+      Saving re-runs the policy check on the whole claim. The original upload
+      cannot be replaced from this page.
     </p>
   </div>
 </div>
+
+{% if bill.ocr_fields %}
+<ul class="messages">
+  <li class="message message-warning">
+    OCR prefilled {{ bill.ocr_field_labels|join:", " }} from the photo as
+    suggestions. Check them against the scan before saving; saving clears this
+    reminder.
+  </li>
+</ul>
+{% endif %}
 
 <form class="form card" method="post" style="max-width: 760px;">
   {% csrf_token %}
@@ -26,27 +41,27 @@
 
     <div class="form-grid">
       <div class="field">
-        <label for="{{ form.category.id_for_label }}">Category</label>
+        <label for="{{ form.category.id_for_label }}">Category{% if bill.ocr_category %} <span class="tag-small tag-check">OCR check</span>{% endif %}</label>
         {{ form.category }}
         {{ form.category.errors }}
       </div>
       <div class="field">
-        <label for="{{ form.bill_date.id_for_label }}">Bill date</label>
+        <label for="{{ form.bill_date.id_for_label }}">Bill date{% if bill.ocr_date %} <span class="tag-small tag-check">OCR check</span>{% endif %}</label>
         {{ form.bill_date }}
         {{ form.bill_date.errors }}
       </div>
       <div class="field">
-        <label for="{{ form.amount.id_for_label }}">Amount (₹)</label>
+        <label for="{{ form.amount.id_for_label }}">Amount (₹){% if bill.ocr_amount %} <span class="tag-small tag-check">OCR check</span>{% endif %}</label>
         {{ form.amount }}
         {{ form.amount.errors }}
       </div>
       <div class="field">
-        <label for="{{ form.vendor_name.id_for_label }}">Vendor</label>
+        <label for="{{ form.vendor_name.id_for_label }}">Vendor{% if bill.ocr_vendor %} <span class="tag-small tag-check">OCR check</span>{% endif %}</label>
         {{ form.vendor_name }}
         {{ form.vendor_name.errors }}
       </div>
       <div class="field">
-        <label for="{{ form.gst_number.id_for_label }}">GSTIN</label>
+        <label for="{{ form.gst_number.id_for_label }}">GSTIN{% if bill.ocr_gst %} <span class="tag-small tag-check">OCR check</span>{% endif %}</label>
         {{ form.gst_number }}
         {{ form.gst_number.errors }}
       </div>
@@ -75,7 +90,11 @@
 
     <div class="actions" style="margin-top: 6px;">
       <button type="submit" class="btn btn-primary btn-lg">Save and recheck</button>
-      <a class="btn btn-lg" href="{% url 'claim_detail' bill.claim.id %}">Cancel</a>
+      {% if followup_token %}
+        <a class="btn btn-lg" href="{% url 'claim_followup' bill.claim.id followup_token %}">Cancel</a>
+      {% else %}
+        <a class="btn btn-lg" href="{% url 'claim_detail' bill.claim.id %}">Cancel</a>
+      {% endif %}
     </div>
   </div>
 </form>
@@ -85,11 +104,27 @@
   <div class="card">
     <div class="card-head">
       <h2>Original scan</h2>
-      <span class="hint"><a href="{{ bill.file.url }}">Open full size</a></span>
+      <span class="hint">
+        {% if followup_token %}
+          {% url 'claim_followup_bill_file' bill.claim.id followup_token bill.id as bill_document_url %}
+        {% else %}
+          {% url 'bill_file' bill.id as bill_document_url %}
+        {% endif %}
+        <a href="{{ bill_document_url }}">Open original document</a>
+      </span>
     </div>
-    <div class="card-body" style="padding-bottom: 0;">
-      <img src="{{ bill.file.url }}" alt="Scanned bill"
-           style="width: 100%; border: 1px solid var(--line); border-radius: 8px;">
+    <div class="card-body">
+      <div class="bill-preview">
+        {% if bill.file.name|lower|slice:"-4:" == ".pdf" %}
+          <iframe src="{{ bill_document_url }}" title="Bill C-{{ bill.claim.id }} PDF preview"></iframe>
+        {% else %}
+          <img src="{{ bill_document_url }}" alt="Original bill for claim C-{{ bill.claim.id }}">
+        {% endif %}
+      </div>
+      {% if bill.document_advisories %}
+        <p class="document-advisory"><strong>Advisory only:</strong> {{ bill.document_advisories }}</p>
+        <p class="helptext">Image-quality and file metadata heuristics can be wrong; they are not proof of alteration.</p>
+      {% endif %}
     </div>
   </div>
 </div>

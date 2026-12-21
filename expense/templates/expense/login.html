@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+
+{% block title %}Log in{% endblock %}
+
+{% block content %}
+<div class="login-wrap">
+  <div class="card login-card">
+    <div class="card-head">
+      <h2>Log in</h2>
+    </div>
+    <div class="card-body">
+      <p class="page-meta">
+        HR sign-in. Employees submit claims without an account and use their
+        private follow-up link to check or update a claim.
+      </p>
+
+      {{ form.non_field_errors }}
+
+      <form class="form" method="post">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ next }}">
+        <div class="field">
+          <label for="{{ form.username.id_for_label }}">Username</label>
+          {{ form.username }}
+          {{ form.username.errors }}
+        </div>
+        <div class="field">
+          <label for="{{ form.password.id_for_label }}">Password</label>
+          {{ form.password }}
+          {{ form.password.errors }}
+        </div>
+        <div class="actions">
+          <button type="submit" class="btn btn-primary btn-lg btn-block">Log in</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

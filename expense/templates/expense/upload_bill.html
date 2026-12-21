@@ -5,15 +5,17 @@
 {% block content %}
 <div class="page-head">
   <div>
-    <h1 class="page-title">Upload a <span class="accent">bill</span></h1>
+    <h1 class="page-title">Add a <span class="accent">bill</span></h1>
     <div class="rule"></div>
     <p class="page-meta">
-      Date, amount, vendor and GSTIN are read from the image. Anything you type wins.
+      For another bill on an open claim. Photos and PDFs are read locally;
+      extracted details are <strong>suggestions</strong> to check against the
+      original. If the document cannot be read, the bill is still saved for
+      manual entry.
     </p>
   </div>
 </div>
 
-{% if has_claims %}
 <form class="form card upload-form" method="post" enctype="multipart/form-data">
   {% csrf_token %}
   <div class="card-body">
@@ -22,18 +24,13 @@
     {% endif %}
 
     <div class="field field-full">
-      <label for="{{ form.file.id_for_label }}">Bill photo (JPG, PNG or WebP)</label>
+      <label for="{{ form.file.id_for_label }}">Bill document (JPG, PNG, WebP or PDF)</label>
       {{ form.file }}
       {% if form.file.help_text %}<span class="helptext">{{ form.file.help_text }}</span>{% endif %}
       {{ form.file.errors }}
     </div>
 
     <div class="form-grid">
-      <div class="field">
-        <label for="{{ form.claim.id_for_label }}">Claim</label>
-        {{ form.claim }}
-        {{ form.claim.errors }}
-      </div>
       <div class="field">
         <label for="{{ form.category.id_for_label }}">Category</label>
         {{ form.category }}
@@ -87,18 +84,8 @@
 
     <div class="actions" style="margin-top: 6px;">
       <button type="submit" class="btn btn-primary btn-lg">Upload bill</button>
-      <a class="btn btn-lg" href="{% url 'claim_list' %}">Cancel</a>
+      <a class="btn btn-lg" href="{% url 'claim_followup' claim.id followup_token %}">Cancel</a>
     </div>
   </div>
 </form>
-{% else %}
-  <div class="card">
-    <div class="card-body empty-state">
-      You need a claim before you can upload a bill.
-      <div class="actions" style="justify-content: center; margin-top: 14px;">
-        <a class="btn btn-primary" href="{% url 'claim_create' %}">Create the first claim</a>
-      </div>
-    </div>
-  </div>
-{% endif %}
 {% endblock %}

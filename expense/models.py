@@ -1,5 +1,7 @@
 from decimal import Decimal
+import hashlib
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import (
     FileExtensionValidator,
@@ -59,6 +61,15 @@ class Employee(models.Model):
     email = models.EmailField()  # checks email format
     department = models.CharField(max_length=50)
     grade = models.CharField(max_length=10, choices=GRADE_CHOICES)  # decides the limit
+    # Kept for older local data. Current employee submissions use private
+    # follow-up links rather than employee login accounts.
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="employee",
+    )
 
     class Meta:
         constraints = [
@@ -79,9 +90,49 @@ class Employee(models.Model):
         return GRADE_TO_LEVEL.get(self.grade)
 
 
+class Profile(models.Model):
+    """Workflow role for an authenticated account.
+
+    HR users review claims. Employee-role accounts are retained for existing
+    data but cannot log in; employees use private claim follow-up links.
+    """
+
+    class Role(models.TextChoices):
+        EMPLOYEE = "employee", "Employee"
+        HR = "hr", "HR"
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="profile",
+    )
+    role = models.CharField(
+        max_length=10, choices=Role.choices, default=Role.EMPLOYEE
+    )
+
+    def __str__(self):
+        return f"{self.user.get_username()} ({self.get_role_display()})"
+
+
+def role_for(user):
+    """Return the workflow role for a logged-in user.
+
+    A profile is authoritative. A superuser created without one is treated as
+    HR, so a fresh ``createsuperuser`` account is not locked out of review.
+    """
+    if not getattr(user, "is_authenticated", False):
+        return None
+    profile = getattr(user, "profile", None)
+    if profile is not None:
+        return profile.role
+    return Profile.Role.HR if user.is_superuser else Profile.Role.EMPLOYEE
+
+
 class Trip(models.Model):
     class Status(models.TextChoices):
+        PENDING = "pending", "Awaiting HR approval"
         APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
         COMPLETED = "completed", "Completed"
         CANCELLED = "cancelled", "Cancelled"
 
@@ -96,7 +147,7 @@ class Trip(models.Model):
         validators=[MinValueValidator(0)],
     )
     status = models.CharField(
-        max_length=20, choices=Status.choices, default=Status.APPROVED
+        max_length=20, choices=Status.choices, default=Status.PENDING
     )
 
     class Meta:
@@ -149,9 +200,46 @@ class Claim(models.Model):
         max_length=20, choices=Status.choices, default=Status.SUBMITTED
     )
     hr_comment = models.TextField(blank=True)  # optional
+    followup_token_hash = models.CharField(
+        max_length=64, blank=True, editable=False
+    )
 
     def __str__(self):
         return f"Claim {self.id} - {self.trip}"
+
+
+class TripReview(models.Model):
+    trip = models.ForeignKey(
+        Trip, on_delete=models.PROTECT, related_name="reviews"
+    )
+    reviewer = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT
+    )
+    previous_status = models.CharField(max_length=20, choices=Trip.Status.choices)
+    new_status = models.CharField(max_length=20, choices=Trip.Status.choices)
+    comment = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+
+class ClaimReview(models.Model):
+    claim = models.ForeignKey(
+        Claim, on_delete=models.PROTECT, related_name="reviews"
+    )
+    reviewer = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT
+    )
+    previous_status = models.CharField(
+        max_length=20, choices=Claim.Status.choices
+    )
+    new_status = models.CharField(max_length=20, choices=Claim.Status.choices)
+    comment = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
 
 
 class Bill(models.Model):
@@ -160,15 +248,14 @@ class Bill(models.Model):
         upload_to="bills/",
         validators=[
             FileExtensionValidator(
-                ["jpg", "jpeg", "png", "webp"],
+                ["jpg", "jpeg", "png", "webp", "pdf"],
                 message=(
-                    "Upload a photo of the bill (JPG, PNG or WebP). "
-                    "PDFs are not supported yet."
+                    "Upload a bill photo (JPG, PNG or WebP) or a PDF."
                 ),
             ),
             validate_upload_size,
         ],
-        help_text="JPG, PNG or WebP photo, up to 10 MB.",
+        help_text="JPG, PNG or WebP photo, or PDF, up to 10 MB.",
     )
     # null + blank so a bill can be saved even if OCR can't read these
     bill_date = models.DateField(null=True, blank=True)
@@ -178,7 +265,9 @@ class Bill(models.Model):
     )
     vendor_name = models.CharField(max_length=150, blank=True)
     gst_number = models.CharField(max_length=15, blank=True)  # GSTIN is 15 characters
-    category = models.CharField(max_length=20, choices=CATEGORY_CHOICES)
+    category = models.CharField(
+        max_length=20, choices=CATEGORY_CHOICES, blank=True
+    )
     # A hotel bill usually covers the whole stay, but a single night of a longer
     # trip is normal too. The policy limit is per night, so the bill says how
     # many nights it pays for; dividing by the trip length would let a one-night
@@ -198,6 +287,21 @@ class Bill(models.Model):
     # porter charges. Those are written on a slip, so OCR will never read them
     # and flagging them as unreadable would be wrong.
     no_receipt_needed = models.BooleanField(default=False)
+    # OCR fills blanks, but a misread is worse than a blank when HR pays against
+    # it. These keys say which values came from the photo, so the page can ask
+    # the employee to check them. Cleared once the bill is edited.
+    ocr_suggested_fields = models.CharField(max_length=100, blank=True)
+    # A failed read is recorded instead of swallowed: the upload is kept and the
+    # employee is told the date and amount need typing by hand.
+    ocr_failed = models.BooleanField(default=False)
+    # SHA-256 detects exact duplicate uploads and changes made after upload.
+    # It cannot establish whether an image was altered before it was uploaded.
+    file_sha256 = models.CharField(max_length=64, blank=True, editable=False)
+    document_advisories = models.TextField(
+        blank=True,
+        default="",
+        editable=False,
+    )
 
     class Meta:
         constraints = [
@@ -221,6 +325,61 @@ class Bill(models.Model):
 
     def __str__(self):
         return f"Bill {self.id} - {self.category} - {self.amount}"
+
+    # Display names for the four values OCR can fill. The stored keys are short
+    # so the column stays small; the labels are what the employee reads.
+    OCR_FIELD_LABELS = {
+        "date": "Bill date",
+        "amount": "Amount",
+        "vendor": "Vendor",
+        "gst": "GSTIN",
+        "category": "Category",
+    }
+
+    @property
+    def ocr_fields(self):
+        """Keys of the values OCR suggested, e.g. ["date", "amount"]."""
+        return [field for field in self.ocr_suggested_fields.split(",") if field]
+
+    @property
+    def ocr_field_labels(self):
+        return [self.OCR_FIELD_LABELS.get(field, field) for field in self.ocr_fields]
+
+    def ocr_suggested(self, field):
+        return field in self.ocr_fields
+
+    # Templates cannot pass an argument to a method, so each field gets a flag
+    @property
+    def ocr_date(self):
+        return self.ocr_suggested("date")
+
+    @property
+    def ocr_amount(self):
+        return self.ocr_suggested("amount")
+
+    @property
+    def ocr_vendor(self):
+        return self.ocr_suggested("vendor")
+
+    @property
+    def ocr_gst(self):
+        return self.ocr_suggested("gst")
+
+    @property
+    def ocr_category(self):
+        return self.ocr_suggested("category")
+
+    def calculate_file_sha256(self):
+        if not self.file:
+            return ""
+        digest = hashlib.sha256()
+        self.file.open("rb")
+        try:
+            for chunk in self.file.chunks():
+                digest.update(chunk)
+        finally:
+            self.file.close()
+        return digest.hexdigest()
 
 
 class CityTier(models.Model):

@@ -79,6 +79,14 @@ def check_claim(claim):
     for bill in claim.bill_set.all():
         unclear = []  # reasons why this bill cannot be fully checked
 
+        if not bill.category:
+            unclear.append("Bill category could not be determined")
+
+        if bill.file_sha256 and bill.calculate_file_sha256() != bill.file_sha256:
+            unclear.append(
+                "Uploaded file changed after it was first received; inspect it"
+            )
+
         # Date check
         if bill.bill_date is None:
             # A receipt-free small charge is written by hand, so nothing can be
@@ -120,6 +128,24 @@ def check_claim(claim):
                 add_flag(claim, bill, "duplicate",
                          f"Same date, amount and GSTIN as {where}")
 
+        if bill.file_sha256:
+            original_file = Bill.objects.filter(
+                file_sha256=bill.file_sha256,
+                id__lt=bill.id,
+            ).first()
+            if original_file:
+                where = (
+                    "another bill in this claim"
+                    if original_file.claim_id == claim.id
+                    else f"a bill already in claim C-{original_file.claim_id}"
+                )
+                add_flag(
+                    claim,
+                    bill,
+                    "duplicate",
+                    f"Exact same uploaded file as {where}",
+                )
+
         # Route the bill to its money rule. Bills with no amount cannot be
         # judged, and were already reported as unclear above.
         rule = LIMIT_CATEGORY.get(bill.category)
@@ -127,6 +153,11 @@ def check_claim(claim):
             continue
         if rule == PolicyLimit.ACCOMMODATION:
             accommodation.append(bill)
+        elif bill.bill_date is None:
+            # Already reported as unclear above. A bill with no date cannot be
+            # assigned to a day, so it must not be added to another day's total:
+            # that would charge one day for money that may belong to another.
+            continue
         else:
             boarding[bill.bill_date].append(bill)
 
@@ -164,7 +195,7 @@ def check_claim(claim):
             for day, bills in boarding.items():
                 total = sum((bill.amount for bill in bills), Decimal("0"))
                 if total > limit.limit_per_day:
-                    when = day.strftime("%d %b %Y") if day else "an undated bill"
+                    when = day.strftime("%d %b %Y")
                     add_flag(
                         claim, _biggest(bills), "over_limit",
                         f"Rs {total:,.0f} on {when} exceeds the "
