@@ -1,54 +1,79 @@
 # Project Progress Report
 
 **Project:** Travel Expense Analysis  
-**Reporting date:** 21 December 2026
+**Reporting date:** 22 December 2026
 
-## Weekly milestone checkpoints
+## Milestones
 
-These are implementation checkpoints from the repository history, not time
-sheet entries.
-
-| Checkpoint | Work completed |
+| Period | Work completed |
 |---|---|
-| Week of 10 Dec | Added policy checks and safety constraints for money, uploads, missing policy limits, and reset behavior; established the first OCR accuracy baseline. |
-| Week of 15 Dec | Added claim detail and bill thumbnails, replaced first-line vendor extraction with line scoring, and kept mentor-provided bill images local and out of Git. |
-| Week of 16 Dec | Implemented HR-only login and review access, public multi-bill claim submission, private employee follow-up links, review comments, and query/edit return to the queue. |
-| Week of 21 Dec | Added PDF selectable-text extraction, EXIF/OpenCV preprocessing, GSTIN checksum validation, advisory-only quality/metadata checks, cross-employee exact-file checks, bill previews, search, CSV export, and submission guides. |
+| 10 December | Policy checks, data safety, and the first OCR accuracy baseline |
+| 15 December | Bill thumbnails, claim detail pages, and improved vendor extraction |
+| 16 December | HR login, public submission, private links, review comments, and query workflow |
+| 21–22 December | PDF text extraction, image preprocessing, GSTIN checks, advisory checks, search, CSV, screenshots, and script tests |
 
-## OCR engine benchmark
+## Features completed
 
-The timing below is the previously measured local CPU comparison documented in
-`accuracy_report.md`: a printed bill took about 5.6 seconds with Tesseract
-including Python startup and 206 seconds with PaddleOCR, roughly 40 times
-slower. A handwritten slip was unreadable to Tesseract but PaddleOCR read the
-amount in a spot check. The full 14-bill PaddleOCR scan exceeded 50 minutes and
-was stopped. Tesseract remains the default; PaddleOCR is optional and its
-accuracy was not used for the reported percentages.
+- Employee trip and multi-bill submission
+- Tesseract OCR
+- Optional PaddleOCR adapter
+- PDF text extraction and image preprocessing
+- GSTIN format and checksum validation
+- Policy checks and flags
+- Cross-employee exact duplicate detection
+- Private follow-up links
+- HR regenerate-link action
+- Query and reject comments
+- Bill previews
+- Claim search
+- CSV export
+- Demo and reset scripts
+- HR guide and technical documentation
 
-## Current labelled-bill result
+## OCR benchmark
 
-The 14 locally available mentor bills were rescanned on 21 December 2026 with
-the current Tesseract pipeline. Four handwritten bills are excluded from
-printed-bill scoring. Results are unchanged in aggregate from the prior
-measurement:
+The current Tesseract scan of 14 mentor bills produced the following results:
 
-| Field | Correct | Notes |
-|---|---:|---|
-| Date | 7/10 (70%) | Four printed bills had a wrong or missing date. |
-| Amount | 8/10 (80%) | The second Kongu Fresh Mart and Burma Kadai amounts were wrong. |
-| GSTIN | 5/9 (56%) | The sample contains nine printed bills with GSTIN ground truth. |
-| Vendor | 1/10 (10%) | Exact matching is strict; the OCR vendor remains a suggestion. |
+- 10 printed bills
+- 4 handwritten bills
+- 7/10 date results correct
+- 8/10 amount results correct
+- 5/9 GSTIN results correct
+- 1/10 vendor names exact
 
-The generated per-bill values are in `sample_bill_reads.csv`. This small,
-single-annotator sample is indicative only and is not a production accuracy
-claim.
+Handwritten bills are outside the printed-bill percentages. These results are
+based on a small, one-annotator sample and should not be presented as
+production accuracy.
 
-## Validation and remaining release work
+PaddleOCR was tested but was too slow on this laptop. Tesseract remains the
+default.
 
-The automated Django suite passes **188 tests**, covering end-to-end workflow,
-OCR, policy, and access behavior. Production deployment is not yet cleared:
-the deployment checklist still needs environment-specific secret, HTTPS,
-HSTS, secure-cookie, host, and email configuration. SQLite is appropriate for
-the local demo, not concurrent production writes. A production database,
-backup plan, and secure delivery channel for follow-up links remain deployment
-decisions.
+Full details are in [accuracy_report.md](accuracy_report.md).
+
+## Validation
+
+As of 22 December 2026:
+
+- **188 Django tests pass**
+- Django system check passes
+- Migration check finds no missing migrations
+- Demo reseed and reset behavior is covered by tests
+- Temporary demo data was cleared
+- Four HR guide screenshots were added
+- Git changes were committed in logical commits
+
+## Remaining deployment work
+
+The mentor-requested software features are complete. Deployment is separate
+work and is not implemented:
+
+- Choose a hosting platform
+- Configure HTTPS
+- Set production environment secrets
+- Configure trusted hosts
+- Configure secure cookies and HSTS
+- Move to PostgreSQL for concurrent production use
+- Configure backups
+- Configure secure bill storage
+- Choose a follow-up-link delivery method
+- Add monitoring and logging

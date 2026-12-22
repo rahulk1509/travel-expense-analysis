@@ -1,104 +1,162 @@
 # Technical Design
 
-## System overview
+## Architecture
 
-The application is a Django monolith. Public employee forms create a trip,
-claim, and one or more bill records. Uploaded files stay in local media
-storage. The local OCR and rule engine populate suggestions and policy flags;
-HR uses authenticated pages to review the evidence and record an auditable
-decision.
+The project is a server-rendered Django application.
 
 ```mermaid
 flowchart LR
-    E[Employee browser] -->|trip + multiple bills| W[Django public workflow]
-    W --> DB[(SQLite database)]
-    W --> FS[(Local bill files)]
-    FS --> OCR[PDF text extraction or local OCR]
-    OCR --> EX[Field extraction + validation]
-    EX --> CK[Policy checks]
-    CK --> DB
-    H[HR browser] -->|authenticated| R[Django review queue]
-    R --> DB
-    R --> FS
-    R -->|approve / query / reject + comment| DB
-    E -->|private follow-up link| W
+    E[Employee] -->|Trip and bills| P[Public submission]
+    P --> O[Local OCR]
+    O --> C[Policy checks]
+    C --> D[(Django database)]
+    D --> H[HR review]
+    H --> R[Decision and review history]
+    R --> E
 ```
 
-## Data model
+The browser submits files to Django. Django stores the bill files locally,
+runs OCR, validates extracted values, creates policy findings, and returns
+pages for HR review.
+
+## Main data
+
+| Model | Purpose |
+|---|---|
+| Employee | Employee code, name, department, grade |
+| Trip | Source, destination, dates, advance |
+| Claim | Submitted claim and status |
+| Bill | Uploaded file and bill details |
+| Flag | Policy finding linked to a claim or bill |
+| ClaimReview | HR decision history |
+| PolicyLimit | Limit for grade level, city tier, and category |
+| CityTier | City-to-tier mapping |
 
 ```mermaid
 erDiagram
-    USER ||--o| PROFILE : has
-    USER ||--o{ CLAIM_REVIEW : records
-    USER ||--o{ TRIP_REVIEW : records
     EMPLOYEE ||--o{ TRIP : takes
-    USER o|--o| EMPLOYEE : legacy_account
     TRIP ||--o{ CLAIM : has
-    TRIP ||--o{ TRIP_REVIEW : audit
     CLAIM ||--o{ BILL : contains
     CLAIM ||--o{ FLAG : raises
-    CLAIM ||--o{ CLAIM_REVIEW : audit
-    BILL o|--o{ FLAG : evidence
+    CLAIM ||--o{ CLAIM_REVIEW : records
+    BILL o|--o{ FLAG : supports
 ```
 
-`Employee` stores identity and grade; `Trip` stores destination and dates;
-`Claim` is the submitted expense set. `Bill` stores extracted/corrected fields,
-the uploaded file's SHA-256, OCR provenance, and non-decisional document
-advisories. `Flag` records policy findings. `ClaimReview` and `TripReview`
-preserve reviewer, previous/new status, comment, and timestamp. `Profile`
-distinguishes HR from legacy employee accounts. `PolicyLimit` and `CityTier`
-hold editable policy configuration; `PolicyLimit` stores the tier code as a
-choice rather than a foreign key to `CityTier`. A blank limit represents
-reasonable actuals and requires HR judgement.
+## Claim processing
 
-## OCR and policy pipeline
+1. The public form validates employee and trip information.
+2. Bill files are checked for allowed types and maximum size.
+3. Django saves the claim and bill records.
+4. The bill's SHA-256 hash is calculated.
+5. OCR reads the bill and fills blank fields only.
+6. Employee-entered values remain unchanged.
+7. GSTIN values are checked for shape and checksum.
+8. Policy checks create or remove flags.
+9. HR receives the claim for review.
 
-1. Validate file extension and size; store the file and compute its SHA-256.
-2. For PDFs, extract selectable text from pages first. Render pages without
-   selectable text for OCR; process at most ten pages.
-3. For images, apply EXIF orientation, convert to grayscale, upscale small
-   images, and use CLAHE contrast enhancement before Tesseract. `TESSERACT_CMD`
-   overrides `shutil.which("tesseract")` when the executable is not on PATH.
-4. Extract date, amount, vendor, GSTIN, and category. GSTIN candidates must
-   satisfy both the expected shape and the mod-36 checksum. OCR only fills
-   blanks; employee-entered values remain authoritative.
-5. Run checks for policy limits, bill dates, and exact-file duplicates. OCR
-   work and claim checks happen outside the short database transaction used to
-   save uploads, avoiding a long SQLite write lock.
-6. Store blur and PDF metadata observations in `document_advisories`. These
-   checks are heuristic and advisory only: they never create a policy decision
-   or automatically reject a claim.
+OCR work happens outside the database transaction used to save uploads.
 
-Tesseract is the default local engine. PaddleOCR is an optional local engine
-selected with `OCR_PROVIDER=paddle`; it can be slower and is not included in
-the measured Tesseract accuracy results. The optional LLM path is disabled by
-default; when explicitly configured, it sends OCR text and not source images.
+## OCR pipeline
 
-## Access and security model
+### Images
 
-- HR pages, claim decisions, the admin, and CSV export require an HR role.
-- Employee submissions are public, but follow-up access requires a random
-  high-entropy token. The app stores only its SHA-256 hash and compares it
-  safely; regenerating a link invalidates the previous token.
-- Follow-up responses use `no-store`, `no-referrer`, and `noindex` headers.
-- Upload suffixes and maximum size are restricted. Bill responses set
-  `X-Content-Type-Options: nosniff`.
-- Exact SHA-256 matching finds byte-identical uploads across employees. It
-  cannot prove an image was not altered before upload.
-- Review comments and status transitions are retained in review records.
-- OCR and document metadata are not evidence of fraud. HR must inspect the
-  source document and make the decision.
+1. Apply EXIF orientation.
+2. Convert to grayscale.
+3. Upscale small images.
+4. Improve local contrast with CLAHE.
+5. Run Tesseract.
 
-Production deployment still needs environment-specific secrets, HTTPS,
-trusted hosts, email/link-delivery decisions, backups, and operational
-monitoring. The development server is not a production server.
+`TESSERACT_CMD` can select an executable. The system also checks `PATH`.
+
+### PDFs
+
+1. Try to extract selectable text.
+2. If a page has no selectable text, render it and run OCR.
+3. Process at most ten pages.
+
+### Optional PaddleOCR
+
+Set `OCR_PROVIDER=paddle` to use PaddleOCR instead of Tesseract.
+PaddleOCR is slower on the internship laptop and remains optional.
+
+## Policy engine
+
+Policy limits are data in `PolicyLimit`, not hard-coded rules.
+
+The policy lookup uses:
+
+- Employee grade
+- Grade-to-policy-level mapping
+- City tier
+- Expense category
+
+Rules include:
+
+- Hotel room charge compared per bill night
+- Boarding amounts summed per date
+- Trip-date validation
+- Exact duplicate hash detection
+- Missing policy-limit reporting
+
+The app does not automatically decide when a rule is not configured.
+It reports `policy_missing` for HR judgement.
+
+## Duplicate detection
+
+The app stores a SHA-256 hash for every bill.
+
+It detects byte-identical files:
+
+- Across employees
+- Across claims
+- Inside the same claim
+
+It does not prove that an image was edited before upload.
+
+## Document advisories
+
+The app can report:
+
+- Low image sharpness
+- Editing software in image metadata
+- PDF creation/modification date differences
+- PDF editor software names
+
+These are advisory only. They are not proof of alteration and never block or
+automatically reject a claim.
+
+## Security
+
+- Only HR profiles can open HR pages and review claims.
+- Employee pages require a random high-entropy follow-up token.
+- The database stores only a SHA-256 hash of the token.
+- Regenerating a link invalidates the previous link.
+- Bill responses use private cache and content-type protections.
+- Upload size and file extensions are validated.
+- CSV text fields are protected against spreadsheet formula injection.
+- Query and rejection decisions require a comment.
 
 ## Database choice
 
-SQLite is the default for a single-machine demonstration and keeps setup
-simple. OCR is deliberately outside write transactions, but SQLite still
-serializes concurrent writers and is not the recommended database for a
-multi-user production deployment. PostgreSQL is not currently configurable in
-this project; production would require database settings via environment
-variables, a PostgreSQL driver, migration testing, and backup/restore
-procedures.
+SQLite is the default local database. It is suitable for demonstration and
+one-machine use.
+
+PostgreSQL is not currently configured. A production deployment would require:
+
+- Environment-based database settings
+- PostgreSQL driver and hosting
+- Migration testing
+- Backups
+- Concurrent-user testing
+
+## Production items not completed
+
+- HTTPS and secure cookies
+- Production secret key
+- Trusted host configuration
+- HSTS
+- Production database
+- Backup and restore
+- Email or secure link delivery
+- Monitoring and logging
+- Hosting and deployment process
