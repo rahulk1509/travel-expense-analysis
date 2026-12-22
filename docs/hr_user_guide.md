@@ -3,10 +3,6 @@
 This guide covers the HR review workflow. Employee submissions do not require
 an account; employees use the private follow-up link issued after submission.
 
-**Screenshot status:** Real application screenshots have not been captured;
-add dashboard, queue, claim-review, and policy-admin screenshots before using
-this guide as a visual walkthrough.
-
 ## Sign in and open the queue
 
 1. Open `/login/` and sign in with the HR account created by
@@ -15,6 +11,10 @@ this guide as a visual walkthrough.
    **Export claims CSV** downloads bill-level details for HR reporting.
 3. Open **Claims** to review the queue. Filter by status or search by employee
    name, employee code, city, or claim ID.
+
+![HR dashboard](screenshots/hr-dashboard.png)
+
+![Claims queue](screenshots/hr-review-queue.png)
 
 ## Review a claim
 
@@ -27,6 +27,8 @@ bill before deciding. Document-quality and file-metadata messages are
 Choose **Approve**, **Query**, or **Reject** in the decision panel. Query and
 Reject require a comment. A query comment should say what the employee needs to
 correct or provide; a rejection comment should explain the reason.
+
+![Claim review](screenshots/hr-claim-review.png)
 
 ## Query, employee edits, and review status
 
@@ -49,6 +51,8 @@ Open `/admin/` as an HR administrator. Edit city tiers and policy limits there.
 Limits are keyed by employee level, city tier, and expense category. A blank
 limit means reasonable actuals and requires HR judgement; it is not treated as
 a zero limit.
+
+![Policy limits in Django admin](screenshots/hr-policy-admin.png)
 
 ## Data handling notes
 

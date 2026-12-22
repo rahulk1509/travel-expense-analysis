@@ -45,7 +45,7 @@ claim.
 
 ## Validation and remaining release work
 
-The automated Django suite passes **186 tests**, covering end-to-end workflow,
+The automated Django suite passes **188 tests**, covering end-to-end workflow,
 OCR, policy, and access behavior. Production deployment is not yet cleared:
 the deployment checklist still needs environment-specific secret, HTTPS,
 HSTS, secure-cookie, host, and email configuration. SQLite is appropriate for

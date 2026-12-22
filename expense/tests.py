@@ -26,11 +26,13 @@ from .models import (
     Bill,
     CityTier,
     Claim,
+    ClaimReview,
     Employee,
     Flag,
     PolicyLimit,
     Profile,
     Trip,
+    TripReview,
 )
 from .ocr import (
     find_amount,
@@ -2424,6 +2426,95 @@ class RoleAccessTests(TestCase):
             302,
         )
 
+
+class DataScriptTests(TestCase):
+    """Demo/reset scripts must remain safe with protected review records."""
+
+    def setUp(self):
+        self.hr = make_login("script_test_hr", Profile.Role.HR)
+        self.employee = Employee.objects.create(
+            employee_code="SCRIPT-001",
+            name="Script Test",
+            phone="9000000999",
+            email="script@example.com",
+            department="Test",
+            grade="M2",
+        )
+        self.trip = Trip.objects.create(
+            employee=self.employee,
+            source="Chennai",
+            city="Mumbai",
+            start_date=datetime.date(2026, 11, 1),
+            end_date=datetime.date(2026, 11, 3),
+        )
+        self.claim = Claim.objects.create(trip=self.trip)
+
+    def test_reset_data_deletes_claim_and_trip_reviews_first(self):
+        ClaimReview.objects.create(
+            claim=self.claim,
+            reviewer=self.hr,
+            previous_status=Claim.Status.SUBMITTED,
+            new_status=Claim.Status.FLAGGED,
+            comment="Script test",
+        )
+        TripReview.objects.create(
+            trip=self.trip,
+            reviewer=self.hr,
+            previous_status=Trip.Status.PENDING,
+            new_status=Trip.Status.COMPLETED,
+            comment="Script test",
+        )
+
+        script = settings.BASE_DIR / "scripts" / "reset_data.py"
+        with open(script, encoding="utf-8") as handle:
+            exec(compile(handle.read(), str(script), "exec"), {})
+
+        self.assertEqual(Claim.objects.count(), 0)
+        self.assertEqual(Trip.objects.count(), 0)
+        self.assertEqual(Employee.objects.count(), 0)
+        self.assertEqual(ClaimReview.objects.count(), 0)
+        self.assertEqual(TripReview.objects.count(), 0)
+
+    def test_reseeding_demo_clears_existing_review_records(self):
+        demo_script = settings.BASE_DIR / "scripts" / "demo_seed.py"
+        with open(demo_script, encoding="utf-8") as handle:
+            exec(
+                compile(handle.read(), str(demo_script), "exec"),
+                {"__file__": str(demo_script), "__name__": "__demo_test__"},
+            )
+
+        demo_claim = Claim.objects.filter(
+            trip__employee__employee_code__startswith="DEMO-"
+        ).first()
+        ClaimReview.objects.create(
+            claim=demo_claim,
+            reviewer=self.hr,
+            previous_status=Claim.Status.SUBMITTED,
+            new_status=Claim.Status.FLAGGED,
+            comment="Before reseed",
+        )
+        TripReview.objects.create(
+            trip=demo_claim.trip,
+            reviewer=self.hr,
+            previous_status=Trip.Status.PENDING,
+            new_status=Trip.Status.COMPLETED,
+            comment="Before reseed",
+        )
+
+        with open(demo_script, encoding="utf-8") as handle:
+            exec(
+                compile(handle.read(), str(demo_script), "exec"),
+                {"__file__": str(demo_script), "__name__": "__demo_test__"},
+            )
+
+        self.assertEqual(
+            Claim.objects.filter(
+                trip__employee__employee_code__startswith="DEMO-"
+            ).count(),
+            9,
+        )
+        self.assertEqual(ClaimReview.objects.count(), 0)
+        self.assertEqual(TripReview.objects.count(), 0)
 
 
 @override_settings(MEDIA_ROOT=TEMP_MEDIA)
