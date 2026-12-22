@@ -54,12 +54,14 @@ Full details are in [accuracy_report.md](accuracy_report.md).
 
 As of 22 December 2026:
 
-- **188 Django tests pass**
+- The last full Django suite passed **188 tests**; two demo seed/reset
+  integration tests added afterwards also pass
 - Django system check passes
 - Migration check finds no missing migrations
 - Demo reseed and reset behavior is covered by tests
 - Temporary demo data was cleared
 - Four HR guide screenshots were added
+- A timed walkthrough and synthetic demo bill are ready
 - Git changes were committed in logical commits
 
 ## Remaining deployment work

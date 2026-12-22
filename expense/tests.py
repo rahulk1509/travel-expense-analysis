@@ -2427,6 +2427,7 @@ class RoleAccessTests(TestCase):
         )
 
 
+@override_settings(MEDIA_ROOT=TEMP_MEDIA)
 class DataScriptTests(TestCase):
     """Demo/reset scripts must remain safe with protected review records."""
 
@@ -2515,6 +2516,12 @@ class DataScriptTests(TestCase):
         )
         self.assertEqual(ClaimReview.objects.count(), 0)
         self.assertEqual(TripReview.objects.count(), 0)
+        query_claim = Claim.objects.get(pk=28)
+        self.assertTrue(query_claim.followup_token_hash)
+        self.assertIn("correct", query_claim.hr_comment.lower())
+        self.assertTrue(
+            os.path.isfile(os.path.join(TEMP_MEDIA, "bills", "bill_01.jpg"))
+        )
 
 
 @override_settings(MEDIA_ROOT=TEMP_MEDIA)

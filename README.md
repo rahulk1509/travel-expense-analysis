@@ -116,8 +116,13 @@ Open:
 Create the demo claims:
 
 ```powershell
-.\venv\Scripts\python.exe manage.py shell -c "exec(open(r'scripts/demo_seed.py', encoding='utf-8').read(), {'__file__': r'scripts/demo_seed.py', '__name__': '__demo__'})"
+.\venv\Scripts\python.exe manage.py shell -c "import runpy; runpy.run_path(r'scripts/demo_seed.py')"
 ```
+
+The script creates clearly marked synthetic demo bills and prints a one-time
+private employee link for the query example. Copy that link before closing the
+terminal if you want to show the employee follow-up step.
+For a timed presentation script, see [Demo Walkthrough](docs/demo_walkthrough.md).
 
 Clear claims, bills, trips, and employees:
 
@@ -206,7 +211,8 @@ Run all tests:
 .\venv\Scripts\python.exe manage.py test
 ```
 
-The project currently passes 188 Django tests.
+The last full-suite run passed 188 tests; the two demo seed/reset integration
+tests added afterwards also pass.
 
 Check migrations:
 
@@ -223,6 +229,7 @@ Check Django configuration:
 ## Documentation
 
 - [HR user guide](docs/hr_user_guide.md)
+- [5-minute demo walkthrough](docs/demo_walkthrough.md)
 - [Technical design](docs/technical_design.md)
 - [Progress report](docs/progress_report.md)
 - [OCR accuracy report](docs/accuracy_report.md)

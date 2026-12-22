@@ -12,8 +12,13 @@ is what the application actually decided.
 """
 
 import datetime as dt
+import hashlib
+import secrets
 from decimal import Decimal
 from pathlib import Path
+
+from django.conf import settings
+from PIL import Image, ImageDraw, ImageFont
 
 from expense.checks import check_claim, sync_claim_status
 from expense.models import (
@@ -46,6 +51,35 @@ def reset_demo_rows():
     claims.delete()
     Trip.objects.filter(employee__in=employees).delete()
     employees.delete()
+
+
+def create_sample_bill():
+    """Write an obviously synthetic receipt used by demo claims."""
+    path = Path(settings.MEDIA_ROOT) / SAMPLE_BILL
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    image = Image.new("RGB", (720, 900), "white")
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default()
+    lines = [
+        "SAMPLE RECEIPT - DEMO DATA ONLY",
+        "",
+        "Travel Expense Analysis",
+        "Coimbatore",
+        "",
+        "Room charge                 Rs 3,200.00",
+        "GST                            Rs 400.00",
+        "-----------------------------------------",
+        "TOTAL                        Rs 3,600.00",
+        "",
+        "Date: 21 Dec 2026",
+        "",
+        "Synthetic image; claim amounts vary by example.",
+        "Not a real vendor invoice.",
+    ]
+    for index, line in enumerate(lines):
+        draw.text((40, 45 + index * 48), line, fill="black", font=font)
+    image.save(path, format="JPEG", quality=90)
 
 
 def seed_limits():
@@ -106,13 +140,30 @@ def make_claim(employee, city, start, nights, bills, advance=0, status=None,
     check_claim(claim)
     if status:
         claim.status = status
-        claim.save(update_fields=["status"])
+        if status == Claim.Status.QUERY:
+            token = secrets.token_urlsafe(32)
+            claim.followup_token_hash = hashlib.sha256(
+                token.encode("utf-8")
+            ).hexdigest()
+            claim.hr_comment = (
+                "Please check the bill details and correct any missing "
+                "information."
+            )
+        claim.save(
+            update_fields=["status", "followup_token_hash", "hr_comment"]
+        )
+        if status == Claim.Status.QUERY:
+            print(
+                f"Demo employee link for C-{claim.id} "
+                f"(copy now): /claims/{claim.id}/access/{token}/"
+            )
     return claim
 
 
 def main():
     reset_demo_rows()
     seed_limits()
+    create_sample_bill()
 
     day = dt.date.today() - dt.timedelta(days=3)
 
