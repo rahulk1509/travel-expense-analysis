@@ -224,6 +224,7 @@ Check Django configuration:
 
 - [HR user guide](docs/hr_user_guide.md)
 - [5-minute demo walkthrough](docs/demo_walkthrough.md)
+- [Project study guide and mentor Q&A](docs/project_study_guide.md)
 - [Technical design](docs/technical_design.md)
 - [Progress report](docs/progress_report.md)
 - [OCR accuracy report](docs/accuracy_report.md)
