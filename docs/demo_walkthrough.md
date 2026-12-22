@@ -1,10 +1,14 @@
-# 5-Minute Demo Walkthrough
+# 5-Minute Live Demo
 
-## Before the presentation
+This walkthrough starts with **no claims, employees, or bills**. You create
+one claim during the presentation and upload a real bill that you are allowed
+to show. The app does not load sample or synthetic receipts.
 
-### Start from a fresh checkout
+## Prepare before presenting
 
-Open PowerShell in the project folder:
+### 1. Set up the project
+
+In PowerShell, from the project folder:
 
 ```powershell
 python -m venv venv
@@ -12,30 +16,36 @@ python -m venv venv
 pip install -r requirements.txt
 ```
 
-Install Tesseract OCR and make sure it runs:
+Install Tesseract OCR. Check that PowerShell can find it:
 
 ```powershell
 tesseract --version
 ```
 
-If it is installed but not on `PATH`, set its executable:
+If needed, set the executable path:
 
 ```powershell
 $env:TESSERACT_CMD="C:\Program Files\Tesseract-OCR\tesseract.exe"
 ```
 
-Prepare the application:
+### 2. Prepare an empty application
 
 ```powershell
 .\venv\Scripts\python.exe manage.py migrate
 .\venv\Scripts\python.exe manage.py shell -c "exec(open(r'scripts/setup_roles.py', encoding='utf-8').read())"
 .\venv\Scripts\python.exe manage.py shell -c "exec(open(r'scripts/seed_policy.py', encoding='utf-8').read())"
 .\venv\Scripts\python.exe manage.py changepassword hr_demo
-.\venv\Scripts\python.exe manage.py shell -c "import runpy; runpy.run_path(r'scripts/demo_seed.py')"
 ```
 
-**Keep the terminal open.** The demo seed prints a one-time employee follow-up
-link for the Query claim. Copy that link before you continue.
+For an existing demo database, clear its claims and uploaded bills first:
+
+```powershell
+.\venv\Scripts\python.exe manage.py shell -c "exec(open(r'scripts/reset_data.py', encoding='utf-8').read())"
+```
+
+**Warning:** reset removes every claim, bill, trip, and employee from the
+database, as well as uploaded bill files. It keeps the HR account and policy
+settings. Use it only on the demo database.
 
 Start the app:
 
@@ -45,90 +55,95 @@ Start the app:
 
 Open two browser windows:
 
-- HR: <http://127.0.0.1:8000/login/>
-- Employee submission: <http://127.0.0.1:8000/claims/new/>
+- Employee form: <http://127.0.0.1:8000/claims/new/>
+- HR login: <http://127.0.0.1:8000/login/>
 
-Log in as `hr_demo` with the password you just set. The seeded bills are
-synthetic and are clearly marked as demo data; they do not contain real
-employee receipts.
+Log in as `hr_demo` using the password you set. Keep a real, non-confidential
+bill photo or PDF ready on the presentation computer. Do not use a private
+employee receipt unless you have permission to display it.
 
 ## Five-minute presentation
 
-### 0:00–0:40 — Problem and purpose
+### 0:00–0:35 — Introduce the problem
 
-> “Travel claims often arrive as several bill photos. HR has to read each one,
-> compare it with policy, and ask employees to fix missing details. This app
-> brings the submission, bill checks, and HR decision into one workflow.”
+> “Travel claims often arrive with several bill photos. HR has to read each
+> bill, compare it with policy, and ask employees to correct missing details.
+> This app brings bill submission, policy checks, and HR review into one
+> workflow.”
 
-Open the HR dashboard. Point out total spend, bills counted, and flagged claims.
+Start on the empty HR dashboard. Point out that there are no preloaded claims.
 
-### 0:40–1:25 — Claim queue
+### 0:35–1:45 — Create a claim live
 
-Open **Claims**. Show the status filters and search box.
+Open **Submit a claim**. Enter the employee and trip details, then upload your
+prepared bill. If you have more than one bill, use **Add another bill**.
+Submit the form.
 
-> “HR can focus on the claims that need attention and search by employee,
-> employee code, city, or claim number.”
+> “The employee enters the trip and can attach multiple bills in one claim.
+> The employee does not need an account.”
 
-### 1:25–2:20 — OCR and policy finding
+Wait for processing. Copy the private follow-up URL shown after submission;
+you will use it in the employee part. Treat the URL like a password.
 
-Open claim **C-21**. Show its bill and the over-limit finding.
+### 1:45–2:30 — Explain OCR suggestions
 
-> “The app reads the bill locally and suggests values. It compares eligible
-> costs with configured policy limits. OCR is not treated as proof: HR checks
-> the original bill before deciding.”
+Show the new claim and its bill details. Point out the OCR fields and tell the
+audience to compare them with the original bill.
 
-Expand **Preview** to show the bill image. Mention that demo bills are
-synthetic.
+> “OCR runs locally by default. It suggests the date, amount, vendor, GSTIN,
+> and category. It can be wrong, so the employee or HR must check the values
+> against the actual bill.”
 
-### 2:20–3:10 — HR decision
+If the scan is poor, correct the values manually instead of waiting for OCR to
+be perfect.
 
-Show the decision panel and the comment field.
+### 2:30–3:35 — Review as HR
 
-> “HR can approve, query, or reject. A query or rejection requires a comment,
-> so the employee knows what to fix or why the claim was declined.”
+Switch to the HR browser. Open **Claims**, select the new claim, inspect the
+bill preview and any policy flags. Show the search/filter controls and decision
+panel.
 
-Do not submit a final decision unless you intend to change the demo state.
+> “HR sees the source bill, OCR suggestions, and policy findings together.
+> A flag explains what needs attention; it does not make the decision for HR.”
 
-### 3:10–4:10 — Employee follow-up
+Choose **Query** and add a clear comment, for example: “Please confirm the
+bill date.” Do not submit a final decision yet.
 
-Open the one-time employee link printed by the seeder (C-28). Show the HR
-comment and the option to add or edit a bill.
+### 3:35–4:25 — Show employee follow-up
 
-> “Employees do not need an account. The private link is a secret for this
-> claim. When an employee changes a bill, the app rechecks it and returns the
-> claim to HR as Submitted or Flagged.”
+Open the private follow-up URL copied after submission. Show the HR comment.
+Correct the bill detail requested by HR and save.
 
-Optionally demonstrate the edit if you have time. Make a small correction and
-save; the claim status will change and the link remains usable until a final
-decision.
+> “The employee can return using this private link without creating an account.
+> Saving a correction reruns the checks and moves the claim back to the HR
+> queue as Submitted or Flagged.”
 
-### 4:10–5:00 — Controls and close
+### 4:25–5:00 — Close
 
-Return to HR. Point out the **Regenerate follow-up link** button, CSV export,
-and optional policy admin.
+Switch back to HR and refresh the claim. Show that it is back in the review
+queue. Point out the approve, query, and reject controls, CSV export, and
+follow-up-link regeneration action.
 
-> “If a link is lost, HR can replace it; the old link stops working. The app
-> also exports claim data for reporting. Some travel-policy rules are not
-> implemented yet, so HR remains responsible for confirming policy coverage
-> and the final decision.”
+> “The app helps collect and check claims, but HR remains responsible for
+> verifying the employee, checking the bill, and making the final decision.
+> Some policy rules and production deployment are outside this demo.”
 
 ## If something goes wrong
 
-- **No Tesseract:** demo the seeded claims; their bill values are already
-  prepared. Explain that OCR will ask for manual entry if it cannot read a
-  live upload.
-- **Wrong claim IDs:** open the IDs printed by the seed script; an existing
-  non-demo record may already use C-20 to C-28.
-- **Lost employee link:** rerun the demo seed and copy the new link it prints.
-- **Changed demo data:** reseeding replaces only records whose employee code
-  starts with `DEMO-`.
-- **Start over after the demo:** run the reset command in the README. It
-  removes claims, bills, trips, and employees but keeps policy and HR accounts.
+- **OCR cannot read the bill:** enter the date and amount manually; the upload
+  should still be available.
+- **Tesseract is missing:** show the claim form and HR workflow with manual
+  entry. Do not claim OCR worked during this run.
+- **The employee link is lost:** HR can regenerate it from the claim page.
+  The new link invalidates the old one.
+- **Need a clean start:** run `reset_data.py` using the command above. It
+  permanently removes demo claims and uploaded bill files from that database.
 
-## Important points to say accurately
+## Notes
 
-- Tesseract runs locally by default. The optional LLM feature is disabled.
-- OCR values are suggestions that require a human check.
+- Do not enable the optional LLM feature for this demo; it sends OCR text to an
+  external provider.
 - Blur and document-metadata messages are advisory only, not proof of editing.
 - The policy engine covers only the rules listed in the README.
-- This project is locally tested; production hosting and deployment are separate.
+- Screenshots in the HR guide are documentation examples, not records loaded
+  into the live application.

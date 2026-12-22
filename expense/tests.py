@@ -2476,52 +2476,35 @@ class DataScriptTests(TestCase):
         self.assertEqual(ClaimReview.objects.count(), 0)
         self.assertEqual(TripReview.objects.count(), 0)
 
-    def test_reseeding_demo_clears_existing_review_records(self):
-        demo_script = settings.BASE_DIR / "scripts" / "demo_seed.py"
-        with open(demo_script, encoding="utf-8") as handle:
-            exec(
-                compile(handle.read(), str(demo_script), "exec"),
-                {"__file__": str(demo_script), "__name__": "__demo_test__"},
-            )
-
-        demo_claim = Claim.objects.filter(
-            trip__employee__employee_code__startswith="DEMO-"
-        ).first()
+    def test_reset_removes_uploaded_bill_files(self):
+        bill = Bill.objects.create(
+            claim=self.claim,
+            file=SimpleUploadedFile(
+                "uploaded.jpg", b"bill image", content_type="image/jpeg"
+            ),
+        )
+        bill_path = bill.file.path
         ClaimReview.objects.create(
-            claim=demo_claim,
+            claim=self.claim,
             reviewer=self.hr,
             previous_status=Claim.Status.SUBMITTED,
             new_status=Claim.Status.FLAGGED,
-            comment="Before reseed",
+            comment="Script test",
         )
-        TripReview.objects.create(
-            trip=demo_claim.trip,
-            reviewer=self.hr,
-            previous_status=Trip.Status.PENDING,
-            new_status=Trip.Status.COMPLETED,
-            comment="Before reseed",
+        Flag.objects.create(
+            claim=self.claim,
+            bill=bill,
+            flag_type="duplicate",
+            reason="Script test",
         )
 
-        with open(demo_script, encoding="utf-8") as handle:
-            exec(
-                compile(handle.read(), str(demo_script), "exec"),
-                {"__file__": str(demo_script), "__name__": "__demo_test__"},
-            )
+        script = settings.BASE_DIR / "scripts" / "reset_data.py"
+        with open(script, encoding="utf-8") as handle:
+            exec(compile(handle.read(), str(script), "exec"), {})
 
-        self.assertEqual(
-            Claim.objects.filter(
-                trip__employee__employee_code__startswith="DEMO-"
-            ).count(),
-            9,
-        )
-        self.assertEqual(ClaimReview.objects.count(), 0)
-        self.assertEqual(TripReview.objects.count(), 0)
-        query_claim = Claim.objects.get(pk=28)
-        self.assertTrue(query_claim.followup_token_hash)
-        self.assertIn("correct", query_claim.hr_comment.lower())
-        self.assertTrue(
-            os.path.isfile(os.path.join(TEMP_MEDIA, "bills", "bill_01.jpg"))
-        )
+        self.assertFalse(os.path.exists(bill_path))
+        self.assertEqual(Bill.objects.count(), 0)
+        self.assertEqual(Flag.objects.count(), 0)
 
 
 @override_settings(MEDIA_ROOT=TEMP_MEDIA)

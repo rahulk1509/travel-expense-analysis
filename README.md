@@ -111,18 +111,11 @@ Open:
 - Employee submission: <http://127.0.0.1:8000/claims/new/>
 - HR login: <http://127.0.0.1:8000/login/>
 
-## Demo data
+## Demo
 
-Create the demo claims:
-
-```powershell
-.\venv\Scripts\python.exe manage.py shell -c "import runpy; runpy.run_path(r'scripts/demo_seed.py')"
-```
-
-The script creates clearly marked synthetic demo bills and prints a one-time
-private employee link for the query example. Copy that link before closing the
-terminal if you want to show the employee follow-up step.
-For a timed presentation script, see [Demo Walkthrough](docs/demo_walkthrough.md).
+The project does not preload claims or bills. Start with an empty claims list
+and create a claim live using a bill you provide. For setup and a timed
+presentation script, see [Demo Walkthrough](docs/demo_walkthrough.md).
 
 Clear claims, bills, trips, and employees:
 
@@ -130,7 +123,8 @@ Clear claims, bills, trips, and employees:
 .\venv\Scripts\python.exe manage.py shell -c "exec(open(r'scripts/reset_data.py', encoding='utf-8').read())"
 ```
 
-Reset and demo scripts keep policy settings and HR accounts.
+The reset script also removes uploaded bill files. It keeps policy settings
+and HR accounts.
 
 ## Important pages
 

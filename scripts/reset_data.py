@@ -8,7 +8,7 @@ Run it any time (it is safe to repeat):
 
     .\\venv\\Scripts\\python manage.py shell -c "exec(open('scripts/reset_data.py', encoding='utf-8').read())"
 
-The demo can be put back afterwards with scripts/demo_seed.py.
+Use this before a demo when you want to start with an empty claims list.
 """
 
 from django.db import connection
@@ -24,17 +24,12 @@ from expense.models import (
     TripReview,
 )
 
-# demo_seed points every demo bill at this file; deleting it would leave the
-# restored demo with broken images.
-KEEP_FILE = "bills/bill_01.jpg"
-
-
 def clear():
-    # One pass over the bills: remove the upload from disk before the row goes,
-    # otherwise the file is orphaned. Flags come after, because Flag.bill
-    # protects its bill with PROTECT.
+    # Remove uploaded files before deleting rows so no files are orphaned.
+    # Reviews and flags must be deleted first because their foreign keys use
+    # PROTECT.
     for bill in Bill.objects.all():
-        if bill.file and bill.file.name != KEEP_FILE:
+        if bill.file:
             bill.file.delete(save=False)
 
     ClaimReview.objects.all().delete()

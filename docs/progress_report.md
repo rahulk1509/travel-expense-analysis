@@ -10,7 +10,7 @@
 | 10 December | Policy checks, data safety, and the first OCR accuracy baseline |
 | 15 December | Bill thumbnails, claim detail pages, and improved vendor extraction |
 | 16 December | HR login, public submission, private links, review comments, and query workflow |
-| 21–22 December | PDF text extraction, image preprocessing, GSTIN checks, advisory checks, search, CSV, screenshots, and script tests |
+| 21–22 December | PDF text extraction, image preprocessing, GSTIN checks, advisory checks, search, CSV, screenshots, and empty-demo setup |
 
 ## Features completed
 
@@ -61,7 +61,7 @@ As of 22 December 2026:
 - Demo reseed and reset behavior is covered by tests
 - Temporary demo data was cleared
 - Four HR guide screenshots were added
-- A timed walkthrough and synthetic demo bill are ready
+- A timed walkthrough for creating a claim live is ready; no sample claims or bills are seeded
 - Git changes were committed in logical commits
 
 ## Remaining deployment work
