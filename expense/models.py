@@ -243,6 +243,11 @@ class ClaimReview(models.Model):
 
 
 class Bill(models.Model):
+    class OcrStatus(models.TextChoices):
+        PENDING = "pending", "Pending"
+        PROCESSING = "processing", "Processing"
+        COMPLETE = "complete", "Complete"
+
     claim = models.ForeignKey(Claim, on_delete=models.PROTECT)
     file = models.FileField(
         upload_to="bills/",
@@ -294,6 +299,16 @@ class Bill(models.Model):
     # A failed read is recorded instead of swallowed: the upload is kept and the
     # employee is told the date and amount need typing by hand.
     ocr_failed = models.BooleanField(default=False)
+    ocr_status = models.CharField(
+        max_length=12,
+        choices=OcrStatus.choices,
+        default=OcrStatus.COMPLETE,
+    )
+    ocr_started_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        editable=False,
+    )
     # SHA-256 detects exact duplicate uploads and changes made after upload.
     # It cannot establish whether an image was altered before it was uploaded.
     file_sha256 = models.CharField(max_length=64, blank=True, editable=False)

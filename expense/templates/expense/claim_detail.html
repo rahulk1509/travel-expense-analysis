@@ -13,11 +13,72 @@
 {% if followup_token %}
   <div class="card"><div class="card-body">
     <strong>Private follow-up link</strong>
-    <p class="helptext">Keep this link private. Anyone with it can view this claim and its HR updates; bills can be added or corrected until HR makes a final decision.</p>
+    <p class="helptext">Save this link to view HR updates. Anyone with it can access your claim, so keep it private.</p>
+    <p class="followup-url"><a href="{{ followup_url }}">{{ followup_url }}</a></p>
     {% if claim.status == "query" %}
-      <p class="helptext">When you add or correct a bill, the app rechecks the claim and automatically returns it to HR review as Submitted or Flagged. You do not need to resubmit separately.</p>
+      <p class="helptext">Update the requested details or add a bill. Saving sends the claim back to HR.</p>
     {% endif %}
   </div></div>
+{% endif %}
+
+{% if followup_token and analysis_pending %}
+  <div class="card analysis-progress" id="analysis-progress">
+    <div class="card-body">
+      <strong>Analyzing your bills</strong>
+      <p class="helptext" id="analysis-status" role="status" aria-live="polite">
+        Claim saved. Checking bills now; this page will update when complete.
+      </p>
+      <form id="analysis-form"
+            action="{% url 'claim_followup_analyze' claim.id followup_token %}"
+            method="post">
+        {% csrf_token %}
+        <button class="btn btn-primary" type="submit">Continue analysis</button>
+      </form>
+    </div>
+  </div>
+  <script>
+    (() => {
+      const form = document.getElementById("analysis-form");
+      const status = document.getElementById("analysis-status");
+      const csrf = form.querySelector("[name=csrfmiddlewaretoken]").value;
+      let retryTimer;
+
+      async function analyzeBills() {
+        status.textContent = "Reading bill images and checking policy...";
+        try {
+          const response = await fetch(form.action, {
+            method: "POST",
+            headers: { "X-CSRFToken": csrf },
+            credentials: "same-origin"
+          });
+          if (!response.ok) {
+            throw new Error("The analysis request did not complete.");
+          }
+          const result = await response.json();
+          if (result.processing) {
+            retryTimer = window.setTimeout(analyzeBills, 1000);
+            return;
+          }
+          status.textContent = "Analysis complete. Updating your claim...";
+          window.location.reload();
+        } catch (_error) {
+          status.textContent =
+            "Analysis paused. Use Continue analysis to retry; your uploaded bills are saved.";
+          form.querySelector("button").hidden = false;
+        }
+      }
+
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        window.clearTimeout(retryTimer);
+        form.querySelector("button").hidden = true;
+        analyzeBills();
+      });
+
+      form.querySelector("button").hidden = true;
+      analyzeBills();
+    })();
+  </script>
 {% endif %}
 
 <div class="claim-head">
@@ -83,7 +144,11 @@
             </li>
           {% empty %}
             {% if bills %}
-              <li class="is-clear">No flags. Every bill is within policy for this level and city tier.</li>
+              {% if analysis_pending %}
+                <li class="is-clear">Policy checks will appear when bill analysis finishes.</li>
+              {% else %}
+                <li class="is-clear">No flags. Every bill is within policy for this level and city tier.</li>
+              {% endif %}
             {% else %}
               <li class="is-clear">No bills to check yet.</li>
             {% endif %}
@@ -214,10 +279,7 @@
           {% else %}
             <p class="hint">No comment from HR yet.</p>
           {% endif %}
-          <p class="helptext">
-            HR reviews the bills, OCR suggestions and policy findings. Use this
-            private link to add or correct bills if anything was missed.
-          </p>
+          <p class="helptext">Use this link to view updates, add bills, or correct details.</p>
         </div>
       </div>
     {% endif %}

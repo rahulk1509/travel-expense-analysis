@@ -13,21 +13,14 @@
   <div>
     <h1 class="page-title">Correct this <span class="accent">bill</span></h1>
     <div class="rule"></div>
-    <p class="page-meta">
-      {{ bill.get_category_display }} for {{ bill.claim.trip.employee.name }} ·
-      {{ bill.claim.trip.source }} to {{ bill.claim.trip.city }}.
-      Saving re-runs the policy check on the whole claim. The original upload
-      cannot be replaced from this page.
-    </p>
+    <p class="page-meta">Saving rechecks the claim. The original file can't be replaced here.</p>
   </div>
 </div>
 
 {% if bill.ocr_fields %}
 <ul class="messages">
   <li class="message message-warning">
-    OCR prefilled {{ bill.ocr_field_labels|join:", " }} from the photo as
-    suggestions. Check them against the scan before saving; saving clears this
-    reminder.
+    Check OCR suggestions ({{ bill.ocr_field_labels|join:", " }}) against the bill.
   </li>
 </ul>
 {% endif %}

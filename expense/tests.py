@@ -1198,7 +1198,7 @@ class ClaimCreateTests(TestCase):
     def test_page_is_public(self):
         response = self.client.get(reverse("claim_create"))
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "upload the bills from your travel")
+        self.assertContains(response, "upload your bills")
 
     @override_settings(DEBUG=True)
     @patch("expense.views.read_bill", return_value="HOTEL TAJ")
@@ -1320,6 +1320,22 @@ class ClaimCreateTests(TestCase):
             ]
         )
         claim = Claim.objects.get()
+        token = self.token_from(response, claim)
+        followup = self.client.get(response["Location"])
+        self.assertContains(followup, "Analyzing your bills")
+        self.assertEqual(mock_read.call_count, 0)
+        analysis = self.client.post(reverse(
+            "claim_followup_analyze",
+            kwargs={"claim_id": claim.id, "token": token},
+        ))
+        self.assertEqual(analysis.status_code, 200)
+        self.assertFalse(analysis.json()["processing"])
+        self.client.post(reverse(
+            "claim_followup_analyze",
+            kwargs={"claim_id": claim.id, "token": token},
+        ))
+        self.assertEqual(mock_read.call_count, 2)
+
         bills = list(claim.bill_set.order_by("id"))
         self.assertEqual(response.status_code, 302)
         self.assertEqual(len(bills), 2)
@@ -1356,6 +1372,29 @@ class LocalNullOriginCsrfTests(TestCase):
             "end_date": "2026-11-05",
         }
 
+    def run_analysis(self, submission_response):
+        self.browser.get(
+            submission_response["Location"],
+            HTTP_HOST="localhost:8000",
+        )
+        claim = Claim.objects.get()
+        token = submission_response["Location"].split(
+            "/access/", 1
+        )[1].strip("/")
+        url = reverse(
+            "claim_followup_analyze",
+            kwargs={"claim_id": claim.id, "token": token},
+        )
+        return self.browser.post(
+            url,
+            {"csrfmiddlewaretoken": self.browser.cookies["csrftoken"].value},
+            HTTP_HOST="localhost:8000",
+            HTTP_ORIGIN="http://localhost:8000",
+            HTTP_REFERER=(
+                "http://localhost:8000" + submission_response["Location"]
+            ),
+        )
+
     @patch("expense.views.read_bill", return_value="HOTEL TAJ")
     def test_local_null_origin_with_same_origin_referrer_accepts_bill(self, mock_read):
         response = self.browser.post(
@@ -1372,6 +1411,9 @@ class LocalNullOriginCsrfTests(TestCase):
         )
         self.assertEqual(response.status_code, 302)
         self.assertEqual(Bill.objects.count(), 1)
+        mock_read.assert_not_called()
+        analysis = self.run_analysis(response)
+        self.assertEqual(analysis.status_code, 200)
         mock_read.assert_called_once()
 
     @patch("expense.views.read_bill", return_value="HOTEL TAJ")
@@ -1390,6 +1432,9 @@ class LocalNullOriginCsrfTests(TestCase):
         )
         self.assertEqual(response.status_code, 302)
         self.assertEqual(Bill.objects.count(), 1)
+        mock_read.assert_not_called()
+        analysis = self.run_analysis(response)
+        self.assertEqual(analysis.status_code, 200)
         mock_read.assert_called_once()
 
     def test_local_null_origin_with_cross_origin_referrer_is_rejected(self):
@@ -1625,7 +1670,7 @@ class UploadBillOcrTests(TestCase):
             args=[self.claim.pk, self.token, bill.id],
         )
         page = self.client.get(edit_url)
-        self.assertContains(page, "OCR prefilled")
+        self.assertContains(page, "Check OCR suggestions")
         self.assertContains(page, "OCR check")
         response = self.client.post(
             edit_url,
@@ -2225,7 +2270,7 @@ class RoleAccessTests(TestCase):
     def test_public_can_open_claim_submission(self):
         response = self.client.get(reverse("claim_create"))
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "upload the bills from your travel")
+        self.assertContains(response, "upload your bills")
 
     def test_only_hr_accounts_can_log_in(self):
         self.employee_user.set_password("secret-pass-123")
@@ -2248,6 +2293,7 @@ class RoleAccessTests(TestCase):
             {"username": "hr_role", "password": "hr-secret-123"},
         )
         self.assertRedirects(response, reverse("dashboard"))
+        self.assertTrue(self.client.session.get_expire_at_browser_close())
 
     def test_role_setup_creates_only_hr_with_unusable_password(self):
         script = settings.BASE_DIR / "scripts" / "setup_roles.py"
@@ -2302,6 +2348,47 @@ class RoleAccessTests(TestCase):
         )
         self.claim.refresh_from_db()
         self.assertEqual(self.claim.status, Claim.Status.QUERY)
+
+    def test_same_private_link_shows_hr_query_to_employee(self):
+        self.as_user(self.hr)
+        self.claim.status = Claim.Status.SUBMITTED
+        self.claim.save(update_fields=["status"])
+        response = self.client.post(
+            reverse("review_claim", args=[self.claim.id]),
+            {
+                "status": Claim.Status.QUERY,
+                "hr_comment": "Please attach the hotel bill.",
+            },
+        )
+        self.assertRedirects(
+            response, reverse("claim_detail", args=[self.claim.id])
+        )
+
+        employee_browser = Client()
+        followup = employee_browser.get(
+            reverse("claim_followup", args=[self.claim.id, self.token])
+        )
+
+        self.assertEqual(followup.status_code, 200)
+        self.assertContains(followup, "Please attach the hotel bill.")
+        self.assertContains(
+            followup,
+            followup.context["followup_url"],
+        )
+
+    def test_hr_session_does_not_show_hr_navigation_on_private_link(self):
+        self.as_user(self.hr)
+
+        response = self.client.get(
+            reverse("claim_followup", args=[self.claim.id, self.token])
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Submit a claim")
+        self.assertNotContains(response, "Dashboard")
+        self.assertNotContains(response, "Claims")
+        self.assertNotContains(response, "Log out")
+        self.assertNotContains(response, "hr_role")
 
     def test_hr_can_search_claims_by_employee_or_id(self):
         self.as_user(self.hr)
@@ -2385,7 +2472,7 @@ class RoleAccessTests(TestCase):
         )
         self.assertContains(
             response,
-            "automatically returns it to HR review as Submitted or Flagged",
+            "Update the requested details or add a bill.",
         )
 
     def test_followup_file_access_is_scoped_to_claim(self):

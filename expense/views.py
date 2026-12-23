@@ -3,6 +3,7 @@ import hmac
 import csv
 import logging
 import secrets
+from datetime import timedelta
 from functools import wraps
 
 from django.contrib import messages
@@ -12,9 +13,10 @@ from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import Count, Q, Sum
 from django.db.models.functions import TruncMonth
-from django.http import FileResponse, Http404, HttpResponse
+from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from .checks import (
@@ -262,7 +264,7 @@ def _announce_ocr(request, bill, filled):
 
 
 def claim_create(request):
-    """Create an expense claim, process each uploaded bill, and issue its link."""
+    """Create a claim and issue its private follow-up link."""
     claim_form = PublicClaimForm(
         request.POST if request.method == "POST" else None,
         request.FILES if request.method == "POST" else None,
@@ -276,15 +278,17 @@ def claim_create(request):
                 claim.followup_token_hash = _token_hash(token)
                 claim.save(update_fields=["followup_token_hash"])
                 for upload in claim_form.cleaned_data["bills"]:
-                    bill = Bill.objects.create(claim=claim, file=upload)
+                    bill = Bill.objects.create(
+                        claim=claim,
+                        file=upload,
+                        ocr_status=Bill.OcrStatus.PENDING,
+                    )
                     bill.file_sha256 = bill.calculate_file_sha256()
                     bill.save(update_fields=["file_sha256"])
                     bills.append(bill)
-            for bill in bills:
-                filled = fill_from_ocr(bill)
-                _announce_ocr(request, bill, filled)
-            check_claim(claim)
-            sync_claim_status(claim, force=True)
+            if not bills:
+                check_claim(claim)
+                sync_claim_status(claim, force=True)
             response = redirect(
                 "claim_followup", claim_id=claim.id, token=token
             )
@@ -399,7 +403,7 @@ def _hr_dashboard(request):
     })
 
 
-def fill_from_ocr(bill):
+def fill_from_ocr(bill, *, mark_complete=True):
     """Prefill empty fields from the photo, recording what came from OCR.
 
     OCR only fills fields the employee left empty, so typed values win. The
@@ -430,7 +434,12 @@ def fill_from_ocr(bill):
         logger.warning("OCR failed for bill %s (%s); upload kept", bill.pk, exc)
         bill.ocr_failed = True
         bill.ocr_suggested_fields = ""
-        bill.save(update_fields=["ocr_failed", "ocr_suggested_fields"])
+        update_fields = ["ocr_failed", "ocr_suggested_fields"]
+        if mark_complete:
+            bill.ocr_status = Bill.OcrStatus.COMPLETE
+            bill.ocr_started_at = None
+            update_fields.extend(["ocr_status", "ocr_started_at"])
+        bill.save(update_fields=update_fields)
         return []
 
     filled = []
@@ -495,6 +504,9 @@ def fill_from_ocr(bill):
 
     bill.ocr_failed = False
     bill.ocr_suggested_fields = ",".join(filled)
+    if mark_complete:
+        bill.ocr_status = Bill.OcrStatus.COMPLETE
+        bill.ocr_started_at = None
     bill.save()
     return filled
 
@@ -502,6 +514,7 @@ def fill_from_ocr(bill):
 def claim_followup(request, claim_id, token):
     claim = _claim_for_followup(claim_id, token)
     response = render(request, "expense/claim_detail.html", {
+        "employee_followup": True,
         "claim": claim,
         "bills": claim.bill_set.all(),
         "flags": claim.flag_set.all(),
@@ -509,7 +522,68 @@ def claim_followup(request, claim_id, token):
         "reviews": [],
         "can_upload_bills": _can_upload_bills(claim),
         "followup_token": token,
+        "followup_url": request.build_absolute_uri(
+            reverse("claim_followup", args=[claim.id, token])
+        ),
+        "analysis_pending": claim.bill_set.filter(
+            ocr_status__in=[
+                Bill.OcrStatus.PENDING,
+                Bill.OcrStatus.PROCESSING,
+            ]
+        ).exists(),
     })
+    return _private_response(response)
+
+
+@require_POST
+def claim_followup_analyze(request, claim_id, token):
+    claim = _claim_for_followup(claim_id, token)
+    now = timezone.now()
+    stale_before = now - timedelta(minutes=15)
+
+    claim.bill_set.filter(
+        ocr_status=Bill.OcrStatus.PROCESSING,
+        ocr_started_at__lt=stale_before,
+    ).update(
+        ocr_status=Bill.OcrStatus.PENDING,
+        ocr_started_at=None,
+    )
+    pending_ids = list(
+        claim.bill_set.filter(ocr_status=Bill.OcrStatus.PENDING)
+        .values_list("id", flat=True)
+    )
+    bill_ids = []
+    for bill_id in pending_ids:
+        claimed = Bill.objects.filter(
+            id=bill_id,
+            claim=claim,
+            ocr_status=Bill.OcrStatus.PENDING,
+        ).update(
+            ocr_status=Bill.OcrStatus.PROCESSING,
+            ocr_started_at=now,
+        )
+        if claimed:
+            bill_ids.append(bill_id)
+
+    for bill in Bill.objects.filter(id__in=bill_ids, claim=claim).order_by("id"):
+        filled = fill_from_ocr(bill, mark_complete=False)
+        _announce_ocr(request, bill, filled)
+
+    if bill_ids:
+        check_claim(claim)
+        sync_claim_status(claim, force=True)
+        Bill.objects.filter(id__in=bill_ids, claim=claim).update(
+            ocr_status=Bill.OcrStatus.COMPLETE,
+            ocr_started_at=None,
+        )
+
+    active = claim.bill_set.filter(
+        ocr_status__in=[
+            Bill.OcrStatus.PENDING,
+            Bill.OcrStatus.PROCESSING,
+        ]
+    ).exists()
+    response = JsonResponse({"processing": active})
     return _private_response(response)
 
 
@@ -549,6 +623,7 @@ def claim_followup_add_bill(request, claim_id, token):
         form.fields["file"].required = True
 
     response = render(request, "expense/upload_bill.html", {
+        "employee_followup": True,
         "form": form,
         "has_claims": True,
         "claim": claim,
@@ -581,6 +656,7 @@ def claim_followup_bill_edit(request, claim_id, token, bill_id):
         form = BillEditForm(instance=bill)
 
     response = render(request, "expense/bill_edit.html", {
+        "employee_followup": True,
         "form": form,
         "bill": bill,
         "followup_token": token,

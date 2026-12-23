@@ -7,10 +7,7 @@
   <div>
     <h1 class="page-title">Submit an expense <span class="accent">claim</span></h1>
     <div class="rule"></div>
-    <p class="page-meta">
-      Enter your trip details and upload the bills from your travel. Tesseract
-      reads each bill and checks it against the configured policy.
-    </p>
+    <p class="page-meta">Enter your trip details and upload your bills.</p>
   </div>
 </div>
 
@@ -22,8 +19,7 @@
     {% endif %}
     <h3 class="form-section">Employee details</h3>
     <p class="helptext" style="margin-bottom: 14px;">
-      If this employee code already exists, the saved employee profile is used.
-      New details entered here will not overwrite it.
+      Existing employee codes keep their saved profile.
     </p>
     <div class="form-grid">
       <div class="field">
@@ -74,20 +70,16 @@
 
     <h3 class="form-section">Travel bills</h3>
     <p class="helptext" style="margin-bottom: 14px;">
-      Select multiple JPG, PNG, WebP or PDF bills at once. Tesseract analyzes
-      each bill locally; check its suggestions and policy findings after upload.
+      Upload multiple JPG, PNG, WebP or PDF files. Check OCR suggestions against each bill.
     </p>
     <div class="field field-full">
       <label for="{{ form.bills.id_for_label }}">Bill documents</label>
       {{ form.bills }}
-      <span class="helptext">Each file can be up to 10 MB. You can add or correct bills later using your private link.</span>
+      <span class="helptext">Up to 10 MB per file. Add or edit bills later from your private link.</span>
       {{ form.bills.errors }}
     </div>
 
-    <p class="helptext">
-      After submitting, save the private link shown on screen to follow the HR
-      decision and respond to any query.
-    </p>
+    <p class="helptext">Save your private link to view HR updates and respond to queries.</p>
     <div class="actions" style="margin-top: 6px;">
       <button type="submit" class="btn btn-primary btn-lg">Submit claim for HR review</button>
     </div>

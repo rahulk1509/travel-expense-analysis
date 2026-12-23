@@ -8,9 +8,7 @@
   <div>
     <h1 class="page-title">Travel <span class="accent">spend</span></h1>
     <div class="rule"></div>
-    <p class="page-meta">
-      Where the money goes, built from every bill on file — not a separate report.
-    </p>
+    <p class="page-meta">Spend and claim activity at a glance.</p>
   </div>
   <div class="actions">
     <a class="btn btn-primary" href="{% url 'claim_list' %}?status=submitted">
@@ -144,8 +142,7 @@
       </ul>
       {% if undated %}
         <p class="bars-note">
-          ₹{{ undated|floatformat:0|intcomma }} sits on bills with no readable
-          date, so it is in the totals but not in this chart.
+          ₹{{ undated|floatformat:0|intcomma }} is in totals, but not this chart (no readable date).
         </p>
       {% endif %}
     </div>
@@ -182,7 +179,7 @@
         {% empty %}
           <tr>
             <td colspan="6" class="empty">
-              Nothing flagged. <a href="{% url 'claim_list' %}">Check the claims</a>.
+              No flagged claims. <a href="{% url 'claim_list' %}">View all claims</a>.
             </td>
           </tr>
         {% endfor %}

@@ -19,13 +19,6 @@ the original bill.
 
 ## Test samples
 
-### Public SROIE sample
-
-There are 30 Malaysian retail receipts in the public SROIE sample.
-
-This sample tests OCR and parsing rules, but it is not representative of
-Indian hotel or travel bills.
-
 ### Mentor sample
 
 There are 14 bills supplied by the mentor:

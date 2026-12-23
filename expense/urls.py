@@ -20,6 +20,11 @@ urlpatterns = [
         name="claim_followup",
     ),
     path(
+        "claims/<int:claim_id>/access/<str:token>/analyze/",
+        views.claim_followup_analyze,
+        name="claim_followup_analyze",
+    ),
+    path(
         "claims/<int:claim_id>/access/<str:token>/bills/add/",
         views.claim_followup_add_bill,
         name="claim_followup_add_bill",

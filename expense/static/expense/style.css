@@ -495,7 +495,7 @@ table.data .empty { color: var(--muted); text-align: center; padding: 28px 16px;
   font-weight: 600;
 }
 
-input[type="text"], input[type="number"], input[type="date"], input[type="email"],
+input[type="text"], input[type="password"], input[type="number"], input[type="date"], input[type="email"],
 input[type="tel"], input[type="file"], select, textarea {
   width: 100%;
   padding: 11px 13px;
@@ -878,6 +878,12 @@ input[type="file"] {
 .hr-comment {
   margin: 0 0 12px;
   padding: 10px 12px;
+}
+
+.followup-url {
+  overflow-wrap: anywhere;
+  margin-bottom: 0;
+  font-size: 13px;
   border-left: 3px solid var(--green-line);
   background: var(--ground);
   border-radius: 0 var(--radius) var(--radius) 0;

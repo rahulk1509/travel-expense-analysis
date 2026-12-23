@@ -82,8 +82,18 @@ Submit the form.
 > “The employee enters the trip and can attach multiple bills in one claim.
 > The employee does not need an account.”
 
-Wait for processing. Copy the private follow-up URL shown after submission;
-you will use it in the employee part. Treat the URL like a password.
+The claim page opens first; a progress message appears while OCR and policy
+checks run. Copy the private follow-up URL shown after submission; you will use
+it in the employee part. Treat the URL like a password.
+
+### Show a small bill photo
+
+There is no separate workflow or minimum amount for a small receipt. Use a
+real, non-confidential receipt photo that you are allowed to show. Photograph
+the whole receipt in focus with the date and total readable, then upload it as
+you would any other bill. OCR may miss small or faint text; verify its
+suggestions and enter missing values manually. Do not use a generated or
+synthetic receipt for the demo.
 
 ### 1:45–2:30 — Explain OCR suggestions
 
