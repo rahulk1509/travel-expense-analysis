@@ -1,16 +1,14 @@
-import hashlib
-import hmac
 import csv
 import logging
-import secrets
 from datetime import timedelta
 from functools import wraps
 
 from django.contrib import messages
+from django.contrib.auth import logout
 from django.contrib.auth.views import LoginView
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Count, Q, Sum
 from django.db.models.functions import TruncMonth
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
@@ -27,9 +25,11 @@ from .checks import (
 )
 from .forms import (
     BillEditForm,
-    FollowupBillForm,
+    EmployeeAuthenticationForm,
+    EmployeeBillForm,
+    EmployeeClaimForm,
+    EmployeeRegistrationForm,
     HRClaimReviewForm,
-    PublicClaimForm,
 )
 from .llm_extract import extract_with_llm, is_enabled as llm_enabled
 from .models import (
@@ -37,6 +37,7 @@ from .models import (
     CATEGORY_CHOICES,
     Claim,
     ClaimReview,
+    Employee,
     MAX_MONEY,
     Profile,
     role_for,
@@ -58,15 +59,72 @@ def is_hr(user):
     return role_for(user) == Profile.Role.HR
 
 
+def is_employee(user):
+    return (
+        role_for(user) == Profile.Role.EMPLOYEE
+        and Employee.objects.filter(user=user).exists()
+    )
+
+
 class HRLoginView(LoginView):
     def form_valid(self, form):
         if not is_hr(form.get_user()):
             form.add_error(
                 None,
-                "Employee accounts are not used. Submit a claim without logging in.",
+                "Use the employee sign-in page for employee accounts.",
             )
             return self.form_invalid(form)
         return super().form_valid(form)
+
+
+class EmployeeLoginView(LoginView):
+    template_name = "expense/employee_login.html"
+    authentication_form = EmployeeAuthenticationForm
+
+    def get_success_url(self):
+        return reverse("claim_create")
+
+    def form_valid(self, form):
+        if not is_employee(form.get_user()):
+            form.add_error(
+                None,
+                "This account is not linked to an employee profile.",
+            )
+            return self.form_invalid(form)
+        return super().form_valid(form)
+
+
+def employee_register(request):
+    if request.user.is_authenticated:
+        return redirect("dashboard" if is_hr(request.user) else "claim_create")
+
+    form = EmployeeRegistrationForm(
+        request.POST if request.method == "POST" else None
+    )
+    if request.method == "POST" and form.is_valid():
+        try:
+            form.save()
+        except IntegrityError:
+            form.add_error(
+                "employee_code",
+                "This employee ID is already registered. Contact HR.",
+            )
+        else:
+            messages.success(
+                request,
+                "Your account request was sent to HR for approval. "
+                "You can sign in after it is approved.",
+            )
+            return redirect("employee_login")
+
+    response = render(
+        request,
+        "expense/employee_register.html",
+        {"form": form},
+    )
+    response["Cache-Control"] = "no-store"
+    response["X-Robots-Tag"] = "noindex, nofollow"
+    return response
 
 
 def hr_required(view_func):
@@ -80,17 +138,60 @@ def hr_required(view_func):
     return wrapper
 
 
-def _token_hash(token):
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+def employee_required(view_func):
+    @login_required(login_url="employee_login")
+    @wraps(view_func)
+    def wrapper(request, *args, **kwargs):
+        if not is_employee(request.user):
+            raise PermissionDenied
+        return view_func(request, *args, **kwargs)
+    return wrapper
 
 
-def _claim_for_followup(claim_id, token):
-    claim = get_object_or_404(Claim, pk=claim_id)
-    if not claim.followup_token_hash or not hmac.compare_digest(
-        claim.followup_token_hash, _token_hash(token)
-    ):
-        raise Http404
-    return claim
+@hr_required
+def employee_accounts(request):
+    if request.method == "POST":
+        employee_id = request.POST.get("employee_id")
+        if not employee_id:
+            messages.error(request, "Choose an employee account to approve.")
+            return redirect("employee_accounts")
+
+        employee = get_object_or_404(
+            Employee.objects.select_related("user"),
+            pk=employee_id,
+        )
+        if not employee.user_id or employee.user.is_active:
+            messages.error(
+                request,
+                "This employee does not have a pending account request.",
+            )
+        else:
+            employee.user.is_active = True
+            employee.user.save(update_fields=["is_active"])
+            messages.success(
+                request,
+                f"Approved the employee account for {employee.name}.",
+            )
+        return redirect("employee_accounts")
+
+    employees = Employee.objects.select_related("user").order_by("name", "employee_code")
+    pending_employees = employees.filter(user__is_active=False)
+    directory_employees = employees.filter(
+        Q(user__is_active=True) | Q(user__isnull=True)
+    )
+    response = render(
+        request,
+        "expense/employee_accounts.html",
+        {
+            "pending_employees": pending_employees,
+            "directory_employees": directory_employees,
+            "total_employees": employees.count(),
+            "pending_count": pending_employees.count(),
+            "active_count": employees.filter(user__is_active=True).count(),
+            "unlinked_count": employees.filter(user__isnull=True).count(),
+        },
+    )
+    return _private_response(response)
 
 
 def _private_response(response):
@@ -122,15 +223,9 @@ def _bill_file_response(bill):
 
 @hr_required
 def claim_list(request):
-    # select_related follows the forward foreign keys in one join;
-    # prefetch_related loads every claim's bills in a second query.
-    # Without these the template runs a query per claim per bill (N+1):
-    # fine with 3 claims, unusable with 300.
     claims = Claim.objects.select_related("trip__employee").prefetch_related(
         "bill_set"
     )
-    # One aggregate query for the stat strip, instead of several .count()
-    # queries. filter= keeps it to a single round trip.
     summary = claims.aggregate(
         total=Count("id"),
         submitted=Count("id", filter=Q(status=Claim.Status.SUBMITTED)),
@@ -173,7 +268,7 @@ def claim_list(request):
         if search_query.isdecimal() and len(search_query) <= 19:
             search_filter |= Q(pk=int(search_query))
         claims = claims.filter(search_filter)
-    claims = claims.order_by("-submitted_on", "-id")  # newest first, stable
+    claims = claims.order_by("-submitted_on", "-id")
 
     return render(
         request,
@@ -263,20 +358,19 @@ def _announce_ocr(request, bill, filled):
         )
 
 
+@employee_required
 def claim_create(request):
-    """Create a claim and issue its private follow-up link."""
-    claim_form = PublicClaimForm(
+    """Create a claim for the signed-in employee."""
+    employee = request.user.employee
+    claim_form = EmployeeClaimForm(
         request.POST if request.method == "POST" else None,
         request.FILES if request.method == "POST" else None,
     )
     if request.method == "POST":
         if claim_form.is_valid():
-            token = secrets.token_urlsafe(32)
             bills = []
             with transaction.atomic():
-                claim = claim_form.save()
-                claim.followup_token_hash = _token_hash(token)
-                claim.save(update_fields=["followup_token_hash"])
+                claim = claim_form.save(employee)
                 for upload in claim_form.cleaned_data["bills"]:
                     bill = Bill.objects.create(
                         claim=claim,
@@ -289,15 +383,13 @@ def claim_create(request):
             if not bills:
                 check_claim(claim)
                 sync_claim_status(claim, force=True)
-            response = redirect(
-                "claim_followup", claim_id=claim.id, token=token
-            )
+            response = redirect("employee_claim_detail", claim_id=claim.id)
             return _private_response(response)
 
     response = render(
         request,
         "expense/claim_create.html",
-        {"form": claim_form},
+        {"form": claim_form, "employee": employee},
     )
     response["Cache-Control"] = "no-store"
     response["X-Robots-Tag"] = "noindex, nofollow"
@@ -305,12 +397,7 @@ def claim_create(request):
 
 
 def _with_share(rows, key):
-    """Add a bar width to each aggregate row.
-
-    The biggest group fills the track, so every chart is read against its own
-    leader. The rupee figure sits next to the bar, so a short bar is never
-    mistaken for a small number.
-    """
+    """Add a percentage width relative to the largest row."""
     rows = list(rows)
     top = max((row["total"] for row in rows), default=0)
     for row in rows:
@@ -326,8 +413,6 @@ def _category_rows(billed):
         .order_by("-total"),
         "category",
     )
-    # values() gives back the stored key ("local_transport"), so swap in the
-    # label HR reads ("Local transport").
     category_names = dict(CATEGORY_CHOICES)
     for row in by_category:
         row["label"] = category_names.get(row["category"], row["category"])
@@ -335,14 +420,24 @@ def _category_rows(billed):
 
 
 def dashboard(request):
+    if not request.user.is_authenticated:
+        return redirect("login")
     if request.user.is_authenticated and is_hr(request.user):
         return _hr_dashboard(request)
-    return redirect("claim_create")
+    if request.user.is_authenticated and is_employee(request.user):
+        return redirect("claim_create")
+    raise PermissionDenied
+
+
+def home(request):
+    logout(request)
+    response = redirect("login")
+    response["Cache-Control"] = "no-store"
+    return response
 
 
 def _hr_dashboard(request):
-    # A bill with no amount cannot be summed. Leaving it out is honest;
-    # counting it as zero would understate the spend and hide the gap.
+    # Only bills with an amount can be summed into spend.
     billed = Bill.objects.filter(amount__isnull=False)
 
     totals = billed.aggregate(spend=Sum("amount"), bills=Count("id"))
@@ -374,9 +469,7 @@ def _hr_dashboard(request):
         .order_by("-month")[:6],
         "month",
     )
-    # Newest first keeps the slice to the last six months; reverse it so the
-    # bars read left to right like a calendar.
-    by_month.reverse()
+    by_month.reverse()  # oldest first for display
 
     undated = billed.filter(bill_date__isnull=True).aggregate(total=Sum("amount"))
 
@@ -385,8 +478,6 @@ def _hr_dashboard(request):
             flag_count=Count("flag", distinct=True),
             bill_count=Count("bill", distinct=True),
         )
-        # Only the flags that need a decision; a missing policy limit is a note,
-        # not a problem with the claim (see checks.DECISION_FLAG_TYPES).
         .filter(flag__flag_type__in=DECISION_FLAG_TYPES)
         .select_related("trip__employee")
         .order_by("-flag_count", "-id")[:6]
@@ -404,16 +495,7 @@ def _hr_dashboard(request):
 
 
 def fill_from_ocr(bill, *, mark_complete=True):
-    """Prefill empty fields from the photo, recording what came from OCR.
-
-    OCR only fills fields the employee left empty, so typed values win. The
-    keys of the fields it did fill are stored on the bill so the pages can mark
-    them as suggestions to verify. A failed read is recorded too: the upload is
-    kept, and the employee is told manual entry is needed instead of the
-    failure being swallowed.
-
-    Returns the list of field keys filled, e.g. ["date", "amount", "category"].
-    """
+    """Fill empty bill fields from OCR and record which fields were filled."""
     try:
         bill.document_advisories = "; ".join(
             document_advisories(bill.file.path)
@@ -429,8 +511,6 @@ def fill_from_ocr(bill, *, mark_complete=True):
     try:
         text = read_bill(bill.file.path)
     except Exception as exc:
-        # A broken scan or a missing Tesseract must not lose the upload, but it
-        # must not look like a successful read either.
         logger.warning("OCR failed for bill %s (%s); upload kept", bill.pk, exc)
         bill.ocr_failed = True
         bill.ocr_suggested_fields = ""
@@ -450,9 +530,6 @@ def fill_from_ocr(bill, *, mark_complete=True):
             filled.append("date")
     if bill.amount is None:
         amount = find_amount(text)
-        # A number the column cannot hold would crash the claim page and the
-        # claims list. Leaving the field empty gives the employee an "amount
-        # not entered" flag instead, which is recoverable.
         if amount is not None and amount <= MAX_MONEY:
             bill.amount = amount
             filled.append("amount")
@@ -462,7 +539,6 @@ def fill_from_ocr(bill, *, mark_complete=True):
                 amount,
             )
     if not bill.vendor_name:
-        # Cut to 150 characters: vendor_name is max_length=150
         vendor = (guess_vendor(text) or "")[:150]
         if vendor:
             bill.vendor_name = vendor
@@ -470,7 +546,7 @@ def fill_from_ocr(bill, *, mark_complete=True):
     if not bill.gst_number:
         gst = find_gst(text) or ""
         if gst:
-            bill.gst_number = gst[:15]  # gst_number is max_length=15
+            bill.gst_number = gst[:15]
             filled.append("gst")
     if not bill.category:
         category = guess_category(text)
@@ -478,9 +554,6 @@ def fill_from_ocr(bill, *, mark_complete=True):
             bill.category = category
             filled.append("category")
 
-    # Optional LLM pass, off unless LLM_EXTRACTION=1 and a key is configured.
-    # Only fields the local reader and the employee both left empty are
-    # eligible, and a failed call falls back to the local result above.
     needs_llm = (
         (bill.bill_date is None)
         or (bill.amount is None)
@@ -511,33 +584,56 @@ def fill_from_ocr(bill, *, mark_complete=True):
     return filled
 
 
-def claim_followup(request, claim_id, token):
-    claim = _claim_for_followup(claim_id, token)
-    response = render(request, "expense/claim_detail.html", {
-        "employee_followup": True,
-        "claim": claim,
-        "bills": claim.bill_set.all(),
-        "flags": claim.flag_set.all(),
-        "settlement": claim_settlement(claim),
-        "reviews": [],
-        "can_upload_bills": _can_upload_bills(claim),
-        "followup_token": token,
-        "followup_url": request.build_absolute_uri(
-            reverse("claim_followup", args=[claim.id, token])
-        ),
-        "analysis_pending": claim.bill_set.filter(
-            ocr_status__in=[
-                Bill.OcrStatus.PENDING,
-                Bill.OcrStatus.PROCESSING,
-            ]
-        ).exists(),
-    })
+def _employee_claim_for_user(request, claim_id):
+    return get_object_or_404(
+        Claim.objects.select_related("trip__employee"),
+        pk=claim_id,
+        trip__employee__user=request.user,
+    )
+
+
+@employee_required
+def employee_claim_list(request):
+    claims = (
+        Claim.objects.filter(trip__employee__user=request.user)
+        .select_related("trip")
+        .annotate(bill_count=Count("bill"))
+        .order_by("-submitted_on", "-id")
+    )
+    return _private_response(
+        render(request, "expense/employee_claim_list.html", {"claims": claims})
+    )
+
+
+@employee_required
+def employee_claim_detail(request, claim_id):
+    claim = _employee_claim_for_user(request, claim_id)
+    bills = claim.bill_set.all()
+    response = render(
+        request,
+        "expense/claim_detail.html",
+        {
+            "employee_view": True,
+            "claim": claim,
+            "bills": bills,
+            "flags": claim.flag_set.all(),
+            "settlement": claim_settlement(claim),
+            "can_upload_bills": _can_upload_bills(claim),
+            "analysis_pending": bills.filter(
+                ocr_status__in=[
+                    Bill.OcrStatus.PENDING,
+                    Bill.OcrStatus.PROCESSING,
+                ]
+            ).exists(),
+        },
+    )
     return _private_response(response)
 
 
+@employee_required
 @require_POST
-def claim_followup_analyze(request, claim_id, token):
-    claim = _claim_for_followup(claim_id, token)
+def employee_claim_analyze(request, claim_id):
+    claim = _employee_claim_for_user(request, claim_id)
     now = timezone.now()
     stale_before = now - timedelta(minutes=15)
 
@@ -594,15 +690,16 @@ def _can_upload_bills(claim):
     )
 
 
-def claim_followup_add_bill(request, claim_id, token):
-    claim = _claim_for_followup(claim_id, token)
+@employee_required
+def employee_claim_add_bill(request, claim_id):
+    claim = _employee_claim_for_user(request, claim_id)
     if not _can_upload_bills(claim):
-        return _private_response(redirect(
-            "claim_followup", claim_id=claim.id, token=token
-        ))
+        return _private_response(
+            redirect("employee_claim_detail", claim_id=claim.id)
+        )
 
     if request.method == "POST":
-        form = FollowupBillForm(request.POST, request.FILES)
+        form = EmployeeBillForm(request.POST, request.FILES)
         form.fields["file"].required = True
         if form.is_valid():
             with transaction.atomic():
@@ -615,30 +712,30 @@ def claim_followup_add_bill(request, claim_id, token):
             check_claim(claim)
             sync_claim_status(claim, force=True)
             _announce_ocr(request, bill, filled)
-            return _private_response(redirect(
-                "claim_followup", claim_id=claim.id, token=token
-            ))
+            return _private_response(
+                redirect("employee_claim_detail", claim_id=claim.id)
+            )
     else:
-        form = FollowupBillForm()
+        form = EmployeeBillForm()
         form.fields["file"].required = True
 
     response = render(request, "expense/upload_bill.html", {
-        "employee_followup": True,
+        "employee_view": True,
         "form": form,
         "has_claims": True,
         "claim": claim,
-        "followup_token": token,
     })
     return _private_response(response)
 
 
-def claim_followup_bill_edit(request, claim_id, token, bill_id):
-    claim = _claim_for_followup(claim_id, token)
+@employee_required
+def employee_claim_bill_edit(request, claim_id, bill_id):
+    claim = _employee_claim_for_user(request, claim_id)
     bill = get_object_or_404(Bill, pk=bill_id, claim=claim)
     if not _can_upload_bills(claim):
-        return _private_response(redirect(
-            "claim_followup", claim_id=claim.id, token=token
-        ))
+        return _private_response(
+            redirect("employee_claim_detail", claim_id=claim.id)
+        )
 
     if request.method == "POST":
         form = BillEditForm(request.POST, instance=bill)
@@ -649,23 +746,23 @@ def claim_followup_bill_edit(request, claim_id, token, bill_id):
             bill.save()
             check_claim(claim)
             sync_claim_status(claim, force=True)
-            return _private_response(redirect(
-                "claim_followup", claim_id=claim.id, token=token
-            ))
+            return _private_response(
+                redirect("employee_claim_detail", claim_id=claim.id)
+            )
     else:
         form = BillEditForm(instance=bill)
 
     response = render(request, "expense/bill_edit.html", {
-        "employee_followup": True,
+        "employee_view": True,
         "form": form,
         "bill": bill,
-        "followup_token": token,
     })
     return _private_response(response)
 
 
-def claim_followup_bill_file(request, claim_id, token, bill_id):
-    claim = _claim_for_followup(claim_id, token)
+@employee_required
+def employee_claim_bill_file(request, claim_id, bill_id):
+    claim = _employee_claim_for_user(request, claim_id)
     bill = get_object_or_404(Bill, pk=bill_id, claim=claim)
     return _private_response(_bill_file_response(bill))
 
@@ -673,38 +770,16 @@ def claim_followup_bill_file(request, claim_id, token, bill_id):
 @hr_required
 def claim_detail(request, claim_id):
     claim = get_object_or_404(Claim, pk=claim_id)
-    token = request.session.pop(
-        f"regenerated_followup_token:{claim.pk}", None
-    )
     context = _claim_detail_context(claim)
-    if token:
-        context["regenerated_followup_url"] = request.build_absolute_uri(
-            reverse("claim_followup", args=[claim.pk, token])
-        )
     response = render(request, "expense/claim_detail.html", context)
-    if token:
-        response["Cache-Control"] = "no-store"
-        response["Referrer-Policy"] = "no-referrer"
-        response["X-Robots-Tag"] = "noindex, nofollow"
     return response
-
-
-@hr_required
-@require_POST
-def regenerate_followup_link(request, claim_id):
-    claim = get_object_or_404(Claim, pk=claim_id)
-    token = secrets.token_urlsafe(32)
-    claim.followup_token_hash = _token_hash(token)
-    claim.save(update_fields=["followup_token_hash"])
-    request.session[f"regenerated_followup_token:{claim.pk}"] = token
-    return redirect("claim_detail", claim_id=claim.pk)
 
 
 def _claim_detail_context(claim, review_form=None):
     return {
         "claim": claim,
-        "bills": claim.bill_set.all(),          # all bills of this claim
-        "flags": claim.flag_set.all(),          # all flags of this claim
+        "bills": claim.bill_set.all(),
+        "flags": claim.flag_set.all(),
         "settlement": claim_settlement(claim),
         "reviews": claim.reviews.select_related("reviewer").all(),
         "review_form": review_form or HRClaimReviewForm(

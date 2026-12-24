@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+
+{% block title %}Employee sign in{% endblock %}
+
+{% block content %}
+<div class="login-wrap">
+  <div class="card login-card">
+    <div class="card-head">
+      <h2>Employee sign in</h2>
+    </div>
+    <div class="card-body">
+      <p class="page-meta">
+        Sign in with your username or employee ID. New accounts need HR
+        approval before you can sign in.
+      </p>
+
+      {{ form.non_field_errors }}
+
+      <form class="form" method="post">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="login">
+        <input type="hidden" name="next" value="{{ next }}">
+        <div class="field">
+          <label for="{{ form.username.id_for_label }}">Username or Employee ID</label>
+          {{ form.username }}
+          {{ form.username.errors }}
+        </div>
+        <div class="field">
+          <label for="{{ form.password.id_for_label }}">Password</label>
+          {{ form.password }}
+          {{ form.password.errors }}
+        </div>
+        <div class="actions">
+          <button type="submit" class="btn btn-primary btn-lg btn-block">Sign in</button>
+        </div>
+      </form>
+
+      <p class="helptext">
+        New employee? <a href="{% url 'employee_register' %}">Create new employee</a>.
+      </p>
+    </div>
+  </div>
+</div>
+{% endblock %}

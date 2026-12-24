@@ -1,4 +1,8 @@
 from django import forms
+from django.contrib.auth import get_user_model
+from django.contrib.auth import authenticate
+from django.contrib.auth.forms import AuthenticationForm, UserCreationForm
+from django.db import transaction
 
 import pypdfium2 as pdfium
 
@@ -8,6 +12,7 @@ from .models import (
     Claim,
     Employee,
     GRADE_CHOICES,
+    Profile,
     Trip,
 )
 from .ocr import GSTIN_RE, gstin_checksum_valid
@@ -27,13 +32,91 @@ class MultipleFileField(forms.FileField):
         return [super().clean(upload, initial) for upload in uploads]
 
 
-class PublicClaimForm(forms.Form):
-    employee_code = forms.CharField(max_length=20, label="Employee code")
-    employee_name = forms.CharField(max_length=100, label="Employee name")
+class EmployeeRegistrationForm(UserCreationForm):
+    employee_code = forms.CharField(max_length=20, label="Employee ID")
+    employee_name = forms.CharField(max_length=100, label="Full name")
     phone = forms.CharField(max_length=10)
-    email = forms.EmailField()
+    email = forms.EmailField(label="Work email")
     department = forms.CharField(max_length=50)
     grade = forms.ChoiceField(choices=GRADE_CHOICES)
+
+    class Meta(UserCreationForm.Meta):
+        model = get_user_model()
+        fields = ("username",)
+
+    def clean_employee_code(self):
+        employee_code = self.cleaned_data["employee_code"].strip().upper()
+        if Employee.objects.filter(employee_code__iexact=employee_code).exists():
+            raise forms.ValidationError(
+                "This employee ID is already registered. Contact HR."
+            )
+        return employee_code
+
+    def clean_email(self):
+        return self.cleaned_data["email"].strip().lower()
+
+    def save(self, commit=True):
+        user = super().save(commit=False)
+        user.email = self.cleaned_data["email"]
+        user.is_active = False
+        if commit:
+            with transaction.atomic():
+                user.save()
+                Employee.objects.create(
+                    employee_code=self.cleaned_data["employee_code"],
+                    name=self.cleaned_data["employee_name"],
+                    phone=self.cleaned_data["phone"],
+                    email=self.cleaned_data["email"],
+                    department=self.cleaned_data["department"],
+                    grade=self.cleaned_data["grade"],
+                    user=user,
+                )
+                Profile.objects.create(
+                    user=user,
+                    role=Profile.Role.EMPLOYEE,
+                )
+        return user
+
+
+class EmployeeAuthenticationForm(AuthenticationForm):
+    error_messages = {
+        **AuthenticationForm.error_messages,
+        "invalid_login": (
+            "Enter the username or employee ID linked to your account and "
+            "its password. New accounts require HR approval before sign-in."
+        ),
+    }
+
+    def clean(self):
+        username = self.cleaned_data.get("username")
+        password = self.cleaned_data.get("password")
+        if username and password:
+            self.user_cache = authenticate(
+                self.request,
+                username=username,
+                password=password,
+            )
+            if self.user_cache is None:
+                employee = (
+                    Employee.objects.select_related("user")
+                    .filter(employee_code__iexact=username)
+                    .first()
+                )
+                if employee and employee.user_id:
+                    self.user_cache = authenticate(
+                        self.request,
+                        username=employee.user.get_username(),
+                        password=password,
+                    )
+
+            if self.user_cache is None:
+                raise self.get_invalid_login_error()
+            self.confirm_login_allowed(self.user_cache)
+
+        return self.cleaned_data
+
+
+class EmployeeClaimForm(forms.Form):
     source = forms.CharField(max_length=100, label="Trip starts from")
     city = forms.CharField(max_length=100, label="Trip destination")
     start_date = forms.DateField(widget=forms.DateInput(attrs={"type": "date"}))
@@ -49,9 +132,6 @@ class PublicClaimForm(forms.Form):
         ),
     )
 
-    def clean_employee_code(self):
-        return self.cleaned_data["employee_code"].strip().upper()
-
     def clean(self):
         data = super().clean()
         start = data.get("start_date")
@@ -63,7 +143,7 @@ class PublicClaimForm(forms.Form):
     def clean_bills(self):
         uploads = self.cleaned_data.get("bills", [])
         for index, upload in enumerate(uploads, start=1):
-            bill_form = FollowupBillForm(files={"file": upload})
+            bill_form = EmployeeBillForm(files={"file": upload})
             bill_form.fields["file"].required = True
             if not bill_form.is_valid():
                 errors = [
@@ -76,18 +156,8 @@ class PublicClaimForm(forms.Form):
                 )
         return uploads
 
-    def save(self):
+    def save(self, employee):
         data = self.cleaned_data
-        employee, _created = Employee.objects.get_or_create(
-            employee_code=data["employee_code"],
-            defaults={
-                "name": data["employee_name"],
-                "phone": data["phone"],
-                "email": data["email"],
-                "department": data["department"],
-                "grade": data["grade"],
-            },
-        )
         trip = Trip.objects.create(
             employee=employee,
             source=data["source"],
@@ -164,8 +234,6 @@ class BillForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        # Most bills cover one night or are not hotel bills at all, so the field
-        # never blocks an upload. Leaving it empty means one night.
         self.fields["nights"].required = False
         self.fields["category"].required = False
 
@@ -194,15 +262,9 @@ class BillForm(forms.ModelForm):
         return self.cleaned_data.get("nights") or 1
 
     def clean_gst_number(self):
-        # Uppercase first: GSTINs are always printed in capitals, but people
-        # type them in lowercase, and "27abc..." must match "27ABC...".
         gstin = (self.cleaned_data.get("gst_number") or "").strip().upper()
-
-        # A blank is allowed on purpose: small hotels, autos and dhabas do
-        # not issue a GST invoice, and that is not a problem by itself.
         if not gstin:
             return ""
-
         if not GSTIN_RE.fullmatch(gstin) or not gstin_checksum_valid(gstin):
             raise forms.ValidationError(
                 "Enter a valid GSTIN with a correct check digit, for example "
@@ -211,20 +273,15 @@ class BillForm(forms.ModelForm):
         return gstin
 
     def clean(self):
-        # Cross-field rules the column validators cannot express
         data = super().clean()
         amount = data.get("amount")
         tax = data.get("tax_amount")
 
-        # GST above the bill total would make the room charge negative and hide
-        # an over-limit bill behind the clamp in the policy check.
         if amount is not None and tax is not None and tax > amount:
             self.add_error(
                 "tax_amount", "GST cannot be more than the bill amount."
             )
 
-        # The receipt exemption belongs to auto fare, tips and porter charges.
-        # Letting a hotel bill tick it would silence its missing date.
         if data.get("no_receipt_needed") and data.get("category") != "local_transport":
             self.add_error(
                 "no_receipt_needed",
@@ -233,12 +290,8 @@ class BillForm(forms.ModelForm):
         return data
 
 
-class FollowupBillForm(BillForm):
-    """Bill uploaded through an employee's private follow-up link.
-
-    The view attaches it to the existing claim. If OCR cannot suggest the
-    category, the employee can enter it afterwards.
-    """
+class EmployeeBillForm(BillForm):
+    """Bill uploaded by an employee to an existing claim."""
 
     class Meta(BillForm.Meta):
         fields = [
@@ -258,18 +311,9 @@ class FollowupBillForm(BillForm):
         self.fields["file"].required = False
         self.fields["category"].required = False
 
-    def clean(self):
-        return super().clean()
-
 
 class BillEditForm(BillForm):
-    """Correct what OCR misread on an uploaded bill.
-
-    The claim and the image are deliberately absent: moving a bill to another
-    claim would hide it from the claim it was filed against, and replacing the
-    image is a separate job. Every field that can be read wrong is editable.
-    Inherits clean_gst_number, so the GSTIN rule is the same on both forms.
-    """
+    """Correct OCR values on an uploaded bill; claim and file are not editable."""
 
     class Meta(BillForm.Meta):
         fields = [

@@ -1,4 +1,7 @@
+from django import forms
 from django.contrib import admin
+from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 
 from .models import (
     Bill,
@@ -8,17 +11,70 @@ from .models import (
     Employee,
     Flag,
     PolicyLimit,
+    Profile,
     Trip,
-    TripReview,
 )
 
 
-class ReadOnlyAdmin(admin.ModelAdmin):
-    """Claims, bills and flags are managed through the workflow, not admin.
+class EmployeeAdminForm(forms.ModelForm):
+    class Meta:
+        model = Employee
+        fields = "__all__"
 
-    HR edits policy limits and city tiers here; uploaded claims and bills stay
-    read-only even for a superuser so review evidence cannot be changed here.
-    """
+    def clean_user(self):
+        user = self.cleaned_data.get("user")
+        if user and (
+            user.is_staff
+            or user.is_superuser
+            or Profile.objects.filter(
+                user=user,
+                role=Profile.Role.HR,
+            ).exists()
+        ):
+            raise ValidationError("HR accounts cannot be linked to employees.")
+        return user
+
+
+class EmployeeAdmin(admin.ModelAdmin):
+    form = EmployeeAdminForm
+    list_display = (
+        "employee_code",
+        "name",
+        "department",
+        "user",
+        "account_status",
+    )
+    list_filter = ("department", "user__is_active")
+    search_fields = ("employee_code", "name", "department", "email", "user__username")
+    actions = ("approve_employee_accounts",)
+
+    @admin.display(description="Account status")
+    def account_status(self, obj):
+        if not obj.user_id:
+            return "No account"
+        return "Active" if obj.user.is_active else "Pending approval"
+
+    @admin.action(description="Approve selected employee accounts")
+    def approve_employee_accounts(self, request, queryset):
+        user_ids = queryset.filter(
+            user__is_active=False
+        ).values_list("user_id", flat=True)
+        approved = get_user_model().objects.filter(pk__in=user_ids).update(
+            is_active=True
+        )
+        self.message_user(request, f"Approved {approved} employee account(s).")
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        if obj.user_id:
+            Profile.objects.update_or_create(
+                user=obj.user,
+                defaults={"role": Profile.Role.EMPLOYEE},
+            )
+
+
+class ReadOnlyAdmin(admin.ModelAdmin):
+    """Workflow records are read-only in admin, even for superusers."""
 
     def has_add_permission(self, request):
         return False
@@ -30,10 +86,9 @@ class ReadOnlyAdmin(admin.ModelAdmin):
         return False
 
 
-admin.site.register(Employee)
+admin.site.register(Employee, EmployeeAdmin)
 admin.site.register(Trip, ReadOnlyAdmin)
 admin.site.register(Claim, ReadOnlyAdmin)
-admin.site.register(TripReview, ReadOnlyAdmin)
 admin.site.register(ClaimReview, ReadOnlyAdmin)
 admin.site.register(PolicyLimit)
 admin.site.register(CityTier)

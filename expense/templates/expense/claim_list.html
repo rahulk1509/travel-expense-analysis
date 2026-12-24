@@ -108,7 +108,7 @@
               {% elif search_query %}
                 No claims match this search. <a href="?status=all">Clear filters</a>.
               {% else %}
-                No claims yet. Employees can <a href="{% url 'claim_create' %}">submit a claim without logging in</a>.
+                No claims yet. Employees can <a href="{% url 'employee_login' %}">request an account</a>; HR approval is required.
               {% endif %}
             </td>
           </tr>

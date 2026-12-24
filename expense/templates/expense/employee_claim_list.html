@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+
+{% block title %}My claims{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1 class="page-title">My <span class="accent">claims</span></h1>
+    <div class="rule"></div>
+    <p class="page-meta">Track HR decisions and respond to claim queries.</p>
+  </div>
+  <div class="actions">
+    <a class="btn btn-primary" href="{% url 'claim_create' %}">Submit a claim</a>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-head">
+    <h2>Submitted claims</h2>
+    <span class="hint">{{ claims|length }} total</span>
+  </div>
+  {% if claims %}
+    <div class="table-scroll">
+      <table class="data">
+        <thead>
+          <tr>
+            <th>Claim</th>
+            <th>Destination</th>
+            <th>Trip dates</th>
+            <th>Status</th>
+            <th>Bills</th>
+            <th>Submitted</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for claim in claims %}
+            <tr>
+              <td class="strong">
+                <a href="{% url 'employee_claim_detail' claim.id %}">C-{{ claim.id }}</a>
+              </td>
+              <td>{{ claim.trip.source }} to {{ claim.trip.city }}</td>
+              <td>{{ claim.trip.start_date|date:"d M Y" }} – {{ claim.trip.end_date|date:"d M Y" }}</td>
+              <td><span class="badge badge-{{ claim.status }}">{{ claim.get_status_display }}</span></td>
+              <td>{{ claim.bill_count }}</td>
+              <td>{{ claim.submitted_on|date:"d M Y" }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="card-body empty-state">
+      You have not submitted any claims yet.
+      <div class="actions" style="justify-content: center; margin-top: 14px;">
+        <a class="btn btn-primary" href="{% url 'claim_create' %}">Submit your first claim</a>
+      </div>
+    </div>
+  {% endif %}
+</div>
+{% endblock %}

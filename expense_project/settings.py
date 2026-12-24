@@ -151,7 +151,7 @@ MEDIA_ROOT = BASE_DIR / "media"
 # Login gate: every workflow page requires a session. The role on the user's
 # Profile decides whether they see the employee view or the HR view.
 LOGIN_URL = "/login/"
-LOGIN_REDIRECT_URL = "/"
+LOGIN_REDIRECT_URL = "/hr/"
 LOGOUT_REDIRECT_URL = "/login/"
 SESSION_EXPIRE_AT_BROWSER_CLOSE = True
 

@@ -8,6 +8,6 @@ htmlcov/
 *.log
 db.sqlite3
 media/
-mentor_bills/
+sample_bills/
 .env
 scripts/accuracy_*.txt

@@ -19,32 +19,20 @@
     {% endif %}
     <h3 class="form-section">Employee details</h3>
     <p class="helptext" style="margin-bottom: 14px;">
-      Existing employee codes keep their saved profile.
+      These details come from your HR-approved profile and cannot be changed here.
     </p>
     <div class="form-grid">
       <div class="field">
-        <label for="{{ form.employee_code.id_for_label }}">Employee code</label>
-        {{ form.employee_code }}{{ form.employee_code.errors }}
+        <label for="employee-name">Employee name</label>
+        <input id="employee-name" type="text" value="{{ employee.name }}" readonly>
       </div>
       <div class="field">
-        <label for="{{ form.employee_name.id_for_label }}">Employee name</label>
-        {{ form.employee_name }}{{ form.employee_name.errors }}
+        <label for="employee-department">Department</label>
+        <input id="employee-department" type="text" value="{{ employee.department }}" readonly>
       </div>
       <div class="field">
-        <label for="{{ form.phone.id_for_label }}">Phone</label>
-        {{ form.phone }}{{ form.phone.errors }}
-      </div>
-      <div class="field">
-        <label for="{{ form.email.id_for_label }}">Email</label>
-        {{ form.email }}{{ form.email.errors }}
-      </div>
-      <div class="field">
-        <label for="{{ form.department.id_for_label }}">Department</label>
-        {{ form.department }}{{ form.department.errors }}
-      </div>
-      <div class="field">
-        <label for="{{ form.grade.id_for_label }}">Grade</label>
-        {{ form.grade }}{{ form.grade.errors }}
+        <label for="employee-code">Employee ID</label>
+        <input id="employee-code" type="text" value="{{ employee.employee_code }}" readonly>
       </div>
     </div>
 
@@ -75,11 +63,11 @@
     <div class="field field-full">
       <label for="{{ form.bills.id_for_label }}">Bill documents</label>
       {{ form.bills }}
-      <span class="helptext">Up to 10 MB per file. Add or edit bills later from your private link.</span>
+      <span class="helptext">Up to 10 MB per file. You can add or edit bills later from My claims.</span>
       {{ form.bills.errors }}
     </div>
 
-    <p class="helptext">Save your private link to view HR updates and respond to queries.</p>
+    <p class="helptext">After submission, track HR updates and respond to queries from My claims.</p>
     <div class="actions" style="margin-top: 6px;">
       <button type="submit" class="btn btn-primary btn-lg">Submit claim for HR review</button>
     </div>

@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+
+{% block title %}Create employee account{% endblock %}
+
+{% block content %}
+<div class="login-wrap">
+  <div class="card login-card">
+    <div class="card-head">
+      <h2>Create a new employee account</h2>
+    </div>
+    <div class="card-body">
+      <p class="page-meta">
+        HR must approve your account before you can sign in. Use your correct
+        employee details.
+      </p>
+
+      {{ form.non_field_errors }}
+
+      <form class="form" method="post">
+        {% csrf_token %}
+        <div class="field">
+          <label for="{{ form.employee_code.id_for_label }}">Employee ID</label>
+          {{ form.employee_code }}
+          {{ form.employee_code.errors }}
+        </div>
+        <div class="field">
+          <label for="{{ form.employee_name.id_for_label }}">Full name</label>
+          {{ form.employee_name }}
+          {{ form.employee_name.errors }}
+        </div>
+        <div class="field">
+          <label for="{{ form.department.id_for_label }}">Department</label>
+          {{ form.department }}
+          {{ form.department.errors }}
+        </div>
+        <div class="field">
+          <label for="{{ form.phone.id_for_label }}">Phone</label>
+          {{ form.phone }}
+          {{ form.phone.errors }}
+        </div>
+        <div class="field">
+          <label for="{{ form.email.id_for_label }}">Work email</label>
+          {{ form.email }}
+          {{ form.email.errors }}
+        </div>
+        <div class="field">
+          <label for="{{ form.grade.id_for_label }}">Grade</label>
+          {{ form.grade }}
+          {{ form.grade.errors }}
+        </div>
+        <div class="field">
+          <label for="{{ form.username.id_for_label }}">Choose a username</label>
+          {{ form.username }}
+          {{ form.username.errors }}
+        </div>
+        <div class="field">
+          <label for="{{ form.password1.id_for_label }}">Password</label>
+          {{ form.password1 }}
+          {{ form.password1.errors }}
+        </div>
+        <div class="field">
+          <label for="{{ form.password2.id_for_label }}">Confirm password</label>
+          {{ form.password2 }}
+          {{ form.password2.errors }}
+        </div>
+        <div class="actions">
+          <button type="submit" class="btn btn-primary btn-lg btn-block">Request employee account</button>
+        </div>
+      </form>
+      <p class="helptext"><a href="{% url 'employee_login' %}">Back to employee sign in</a></p>
+    </div>
+  </div>
+</div>
+{% endblock %}

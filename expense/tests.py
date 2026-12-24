@@ -1,7 +1,6 @@
 # expense/tests.py
 import datetime
 import csv
-import hashlib
 import io
 import json
 import os
@@ -10,8 +9,9 @@ import tempfile
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
-from django.contrib.auth.models import User
 from django.conf import settings
+from django.contrib.admin.sites import AdminSite
+from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
@@ -20,6 +20,7 @@ from django.test import Client, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from PIL import Image
 
+from .admin import EmployeeAdmin
 from .checks import check_claim, claim_settlement, sync_claim_status
 from .forms import BillEditForm, BillForm
 from .models import (
@@ -32,7 +33,6 @@ from .models import (
     PolicyLimit,
     Profile,
     Trip,
-    TripReview,
 )
 from .ocr import (
     find_amount,
@@ -66,12 +66,6 @@ def make_login(username="tester", role=Profile.Role.EMPLOYEE):
     user.save(update_fields=["password"])
     Profile.objects.create(user=user, role=role)
     return user
-
-
-def issue_followup_link(claim, token="test-private-followup-token"):
-    claim.followup_token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
-    claim.save(update_fields=["followup_token_hash"])
-    return token
 
 
 @override_settings(MEDIA_ROOT=TEMP_MEDIA)
@@ -1168,16 +1162,24 @@ class ClaimCheckTests(TestCase):
 
 @override_settings(MEDIA_ROOT=TEMP_MEDIA)
 class ClaimCreateTests(TestCase):
-    """Public submission creates a claim and returns a private access link."""
+    """Signed-in employees create claims using their saved HR profile."""
+
+    def setUp(self):
+        self.employee = Employee.objects.create(
+            employee_code="EMP-100",
+            name="New Person",
+            phone="9876543210",
+            email="new@example.com",
+            department="Sales",
+            grade="M2",
+        )
+        self.user = make_login("claim_employee", Profile.Role.EMPLOYEE)
+        self.employee.user = self.user
+        self.employee.save(update_fields=["user"])
+        self.client.force_login(self.user)
 
     def data(self, **extra):
         data = {
-            "employee_code": "EMP-100",
-            "employee_name": "New Person",
-            "phone": "9876543210",
-            "email": "new@example.com",
-            "department": "Sales",
-            "grade": "M2",
             "source": "Chennai",
             "city": "Mumbai",
             "start_date": "2026-11-04",
@@ -1190,27 +1192,26 @@ class ClaimCreateTests(TestCase):
         post_data = self.data(**extra) if data is None else data
         return self.client.post(reverse("claim_create"), post_data)
 
-    def token_from(self, response, claim):
-        prefix = f"/claims/{claim.id}/access/"
-        self.assertTrue(response["Location"].startswith(prefix))
-        return response["Location"][len(prefix):].strip("/")
-
-    def test_page_is_public(self):
+    def test_employee_profile_is_locked_and_autofilled(self):
         response = self.client.get(reverse("claim_create"))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "upload your bills")
+        self.assertContains(response, "New Person")
+        self.assertContains(response, "Sales")
+        self.assertContains(response, "EMP-100")
+        self.assertNotContains(response, 'name="employee_code"')
 
     @override_settings(DEBUG=True)
     @patch("expense.views.read_bill", return_value="HOTEL TAJ")
-    def test_followup_upload_succeeds_when_referrer_is_suppressed(self, mock_read):
+    def test_employee_upload_succeeds_when_referrer_is_suppressed(self, mock_read):
         response = self.submit()
         claim = Claim.objects.get()
-        token = self.token_from(response, claim)
         url = reverse(
-            "claim_followup_add_bill",
-            kwargs={"claim_id": claim.id, "token": token},
+            "employee_claim_add_bill",
+            kwargs={"claim_id": claim.id},
         )
         browser = Client(enforce_csrf_checks=True)
+        browser.force_login(self.user)
         browser.get(url, HTTP_HOST="localhost:8000")
         data = {
             "csrfmiddlewaretoken": browser.cookies["csrftoken"].value,
@@ -1229,12 +1230,11 @@ class ClaimCreateTests(TestCase):
         self.assertEqual(Bill.objects.filter(claim=claim).count(), 1)
         mock_read.assert_called_once()
 
-    def test_submission_creates_employee_trip_claim_and_private_link(self):
+    def test_submission_uses_employee_profile_and_redirects_to_my_claim(self):
         response = self.submit()
         claim = Claim.objects.get()
-        token = self.token_from(response, claim)
         claim.refresh_from_db()
-        self.assertEqual(claim.trip.employee.employee_code, "EMP-100")
+        self.assertEqual(claim.trip.employee, self.employee)
         self.assertEqual(claim.trip.source, "Chennai")
         self.assertEqual(claim.trip.city, "Mumbai")
         self.assertEqual(claim.trip.status, Trip.Status.COMPLETED)
@@ -1244,11 +1244,9 @@ class ClaimCreateTests(TestCase):
         self.assertTrue(
             Flag.objects.filter(claim=claim, flag_type="missing").exists()
         )
-        self.assertTrue(claim.followup_token_hash)
-        self.assertNotEqual(claim.followup_token_hash, token)
         self.assertRedirects(
             response,
-            reverse("claim_followup", args=[claim.id, token]),
+            reverse("employee_claim_detail", args=[claim.id]),
             fetch_redirect_response=False,
         )
 
@@ -1256,21 +1254,26 @@ class ClaimCreateTests(TestCase):
         response = self.submit(advance_amount="9000")
         claim = Claim.objects.get()
         self.assertEqual(claim.trip.advance_amount, Decimal("0"))
-        self.assertIn(f"/claims/{claim.id}/access/", response["Location"])
+        self.assertEqual(
+            response["Location"],
+            reverse("employee_claim_detail", args=[claim.id]),
+        )
 
-    def test_existing_employee_profile_is_not_overwritten(self):
-        employee = Employee.objects.create(
-            employee_code="EMP-100",
-            name="Saved Name",
-            phone="9000000001",
-            email="saved@example.com",
+    def test_posted_identity_cannot_change_the_employee_profile(self):
+        response = self.submit(
+            employee_code="OTHER-EMPLOYEE",
+            employee_name="Someone Else",
             department="Finance",
             grade="M3",
         )
-        self.submit()
-        employee.refresh_from_db()
-        self.assertEqual(employee.name, "Saved Name")
-        self.assertEqual(employee.grade, "M3")
+        claim = Claim.objects.get()
+        self.assertEqual(claim.trip.employee, self.employee)
+        self.assertEqual(self.employee.name, "New Person")
+        self.assertEqual(self.employee.department, "Sales")
+        self.assertEqual(
+            response["Location"],
+            reverse("employee_claim_detail", args=[claim.id]),
+        )
 
     def test_reversed_dates_are_rejected_without_creating_data(self):
         response = self.submit(end_date="2026-11-03")
@@ -1320,19 +1323,18 @@ class ClaimCreateTests(TestCase):
             ]
         )
         claim = Claim.objects.get()
-        token = self.token_from(response, claim)
-        followup = self.client.get(response["Location"])
-        self.assertContains(followup, "Analyzing your bills")
+        claim_page = self.client.get(response["Location"])
+        self.assertContains(claim_page, "Analyzing your bills")
         self.assertEqual(mock_read.call_count, 0)
         analysis = self.client.post(reverse(
-            "claim_followup_analyze",
-            kwargs={"claim_id": claim.id, "token": token},
+            "employee_claim_analyze",
+            kwargs={"claim_id": claim.id},
         ))
         self.assertEqual(analysis.status_code, 200)
         self.assertFalse(analysis.json()["processing"])
         self.client.post(reverse(
-            "claim_followup_analyze",
-            kwargs={"claim_id": claim.id, "token": token},
+            "employee_claim_analyze",
+            kwargs={"claim_id": claim.id},
         ))
         self.assertEqual(mock_read.call_count, 2)
 
@@ -1354,18 +1356,24 @@ class ClaimCreateTests(TestCase):
 @override_settings(MEDIA_ROOT=TEMP_MEDIA, DEBUG=True)
 class LocalNullOriginCsrfTests(TestCase):
     def setUp(self):
+        employee = Employee.objects.create(
+            employee_code="CSRF-1",
+            name="CSRF Tester",
+            phone="9000000202",
+            email="csrf@example.com",
+            department="Operations",
+            grade="M2",
+        )
+        user = make_login("csrf_employee", Profile.Role.EMPLOYEE)
+        employee.user = user
+        employee.save(update_fields=["user"])
         self.browser = Client(enforce_csrf_checks=True)
+        self.browser.force_login(user)
         self.url = reverse("claim_create")
         self.browser.get(self.url, HTTP_HOST="localhost:8000")
         self.csrf_token = self.browser.cookies["csrftoken"].value
         self.data = {
             "csrfmiddlewaretoken": self.csrf_token,
-            "employee_code": "CSRF-1",
-            "employee_name": "CSRF Tester",
-            "phone": "9000000202",
-            "email": "csrf@example.com",
-            "department": "Operations",
-            "grade": "M2",
             "source": "Chennai",
             "city": "Mumbai",
             "start_date": "2026-11-04",
@@ -1378,13 +1386,7 @@ class LocalNullOriginCsrfTests(TestCase):
             HTTP_HOST="localhost:8000",
         )
         claim = Claim.objects.get()
-        token = submission_response["Location"].split(
-            "/access/", 1
-        )[1].strip("/")
-        url = reverse(
-            "claim_followup_analyze",
-            kwargs={"claim_id": claim.id, "token": token},
-        )
+        url = reverse("employee_claim_analyze", args=[claim.id])
         return self.browser.post(
             url,
             {"csrfmiddlewaretoken": self.browser.cookies["csrftoken"].value},
@@ -1535,6 +1537,9 @@ class UploadBillOcrTests(TestCase):
             department="Sales",
             grade="M2",
         )
+        self.user = make_login("ocr_tester", Profile.Role.EMPLOYEE)
+        employee.user = self.user
+        employee.save(update_fields=["user"])
         trip = Trip.objects.create(
             employee=employee,
             source="Chennai",
@@ -1544,11 +1549,11 @@ class UploadBillOcrTests(TestCase):
             status=Trip.Status.COMPLETED,
         )
         self.claim = Claim.objects.create(trip=trip)
-        self.token = issue_followup_link(self.claim)
+        self.client.force_login(self.user)
         CityTier.objects.create(city="Mumbai", tier="A")
 
     def post_bill(self, **extra):
-        # Helper: posts the private follow-up upload form with a fake image
+        # Helper: posts the employee bill upload form with a fake image
         follow = extra.pop("follow", False)
         data = {"category": "hotel"}
         data.update(extra)
@@ -1556,10 +1561,7 @@ class UploadBillOcrTests(TestCase):
             "bill.jpg", b"fake image bytes", content_type="image/jpeg"
         )
         return self.client.post(
-            reverse(
-                "claim_followup_add_bill",
-                args=[self.claim.pk, self.token],
-            ),
+            reverse("employee_claim_add_bill", args=[self.claim.pk]),
             data,
             follow=follow,
         )
@@ -1577,7 +1579,7 @@ class UploadBillOcrTests(TestCase):
         # The uploader lands on the claim so the new findings are visible
         self.assertRedirects(
             response,
-            reverse("claim_followup", args=[self.claim.pk, self.token]),
+            reverse("employee_claim_detail", args=[self.claim.pk]),
         )
         bill = Bill.objects.get()
         self.assertEqual(bill.bill_date, datetime.date(2026, 11, 2))
@@ -1612,7 +1614,7 @@ class UploadBillOcrTests(TestCase):
         self.assertEqual(
             response.redirect_chain,
             [(
-                reverse("claim_followup", args=[self.claim.pk, self.token]),
+                reverse("employee_claim_detail", args=[self.claim.pk]),
                 302,
             )],
         )
@@ -1666,8 +1668,8 @@ class UploadBillOcrTests(TestCase):
         self.post_bill()
         bill = Bill.objects.get()
         edit_url = reverse(
-            "claim_followup_bill_edit",
-            args=[self.claim.pk, self.token, bill.id],
+            "employee_claim_bill_edit",
+            args=[self.claim.pk, bill.id],
         )
         page = self.client.get(edit_url)
         self.assertContains(page, "Check OCR suggestions")
@@ -1684,7 +1686,7 @@ class UploadBillOcrTests(TestCase):
         )
         self.assertRedirects(
             response,
-            reverse("claim_followup", args=[self.claim.pk, self.token]),
+            reverse("employee_claim_detail", args=[self.claim.pk]),
         )
         bill.refresh_from_db()
         self.assertEqual(bill.ocr_suggested_fields, "")
@@ -1747,14 +1749,14 @@ class UploadBillOcrTests(TestCase):
         response = self.post_bill()
         self.assertRedirects(
             response,
-            reverse("claim_followup", args=[self.claim.pk, self.token]),
+            reverse("employee_claim_detail", args=[self.claim.pk]),
         )
         bill = Bill.objects.get()
         self.assertIsNone(bill.amount)
         # An amount too large to store is not recorded as a suggestion either
         self.assertNotIn("amount", bill.ocr_fields)
         page = self.client.get(
-            reverse("claim_followup", args=[self.claim.pk, self.token])
+            reverse("employee_claim_detail", args=[self.claim.pk])
         )
         self.assertEqual(page.status_code, 200)
         self.assertContains(page, "Bill amount not entered")
@@ -1762,10 +1764,7 @@ class UploadBillOcrTests(TestCase):
     @patch("expense.views.read_bill", return_value="Bill Date: 02/11/2026\nTotal 450")
     def test_pdf_upload_is_supported(self, mock_read):
         response = self.client.post(
-            reverse(
-                "claim_followup_add_bill",
-                args=[self.claim.pk, self.token],
-            ),
+            reverse("employee_claim_add_bill", args=[self.claim.pk]),
             {
                 "category": "hotel",
                 "file": valid_pdf_upload(),
@@ -1773,7 +1772,7 @@ class UploadBillOcrTests(TestCase):
         )
         self.assertRedirects(
             response,
-            reverse("claim_followup", args=[self.claim.pk, self.token]),
+            reverse("employee_claim_detail", args=[self.claim.pk]),
         )
         bill = Bill.objects.get()
         self.assertEqual(bill.file.name.rsplit(".", 1)[-1], "pdf")
@@ -1782,10 +1781,7 @@ class UploadBillOcrTests(TestCase):
 
     def test_malformed_pdf_is_rejected(self):
         response = self.client.post(
-            reverse(
-                "claim_followup_add_bill",
-                args=[self.claim.pk, self.token],
-            ),
+            reverse("employee_claim_add_bill", args=[self.claim.pk]),
             {
                 "category": "hotel",
                 "file": SimpleUploadedFile(
@@ -1803,10 +1799,7 @@ class UploadBillOcrTests(TestCase):
             "page.html", b"<script>alert(1)</script>", content_type="text/html"
         )
         response = self.client.post(
-            reverse(
-                "claim_followup_add_bill",
-                args=[self.claim.pk, self.token],
-            ),
+            reverse("employee_claim_add_bill", args=[self.claim.pk]),
             {"category": "hotel", "file": upload},
         )
         self.assertEqual(response.status_code, 200)
@@ -1893,36 +1886,11 @@ class ReviewClaimTests(TestCase):
                 self.assertEqual(self.claim.status, Claim.Status.SUBMITTED)
                 self.assertEqual(self.claim.reviews.count(), 0)
 
-    def test_hr_can_regenerate_followup_link_once(self):
-        old_token = issue_followup_link(self.claim, "old-followup-token")
-        response = self.client.post(
-            reverse("regenerate_followup_link", args=[self.claim.id])
-        )
-        self.assertEqual(response.status_code, 302)
-        detail = self.client.get(response["Location"])
-        self.assertEqual(detail.status_code, 200)
-        self.assertEqual(detail["Cache-Control"], "no-store")
-        self.assertEqual(detail["Referrer-Policy"], "no-referrer")
-        self.assertContains(detail, "The previous link is no longer valid")
-        new_url = detail.context["regenerated_followup_url"]
-        new_token = new_url.rstrip("/").rsplit("/", 1)[-1]
-        self.assertNotEqual(new_token, old_token)
-        self.assertEqual(
-            self.client.get(
-                reverse("claim_followup", args=[self.claim.id, old_token])
-            ).status_code,
-            404,
-        )
-        self.assertEqual(
-            self.client.get(
-                reverse("claim_followup", args=[self.claim.id, new_token])
-            ).status_code,
-            200,
-        )
-        refreshed_detail = self.client.get(
-            reverse("claim_detail", args=[self.claim.id])
-        )
-        self.assertNotContains(refreshed_detail, "New private follow-up link")
+    def test_hr_claim_detail_no_longer_offers_private_followup_links(self):
+        response = self.client.get(reverse("claim_detail", args=[self.claim.id]))
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, "Regenerate follow-up link")
+        self.assertNotContains(response, "Private follow-up link")
 
     # Proves a made-up status is not saved, and the comment is not saved either
     def test_junk_status_is_ignored(self):
@@ -1979,7 +1947,10 @@ class BillEditTests(TestCase):
         self.claim = Claim.objects.create(
             trip=self.trip, status=Claim.Status.SUBMITTED
         )
-        self.token = issue_followup_link(self.claim)
+        self.user = make_login("edit_employee", Profile.Role.EMPLOYEE)
+        self.trip.employee.user = self.user
+        self.trip.employee.save(update_fields=["user"])
+        self.client.force_login(self.user)
         CityTier.objects.create(city="Mumbai", tier="A")
         PolicyLimit.objects.create(
             level=3, city_tier="A", category="accommodation", limit_per_day=2000
@@ -2007,8 +1978,8 @@ class BillEditTests(TestCase):
         data.update(extra)
         return self.client.post(
             reverse(
-                "claim_followup_bill_edit",
-                args=[self.claim.id, self.token, self.bill.id],
+                "employee_claim_bill_edit",
+                args=[self.claim.id, self.bill.id],
             ),
             data,
         )
@@ -2016,8 +1987,8 @@ class BillEditTests(TestCase):
     # Proves the page opens with the bill already loaded
     def test_get_shows_the_form(self):
         response = self.client.get(reverse(
-            "claim_followup_bill_edit",
-            args=[self.claim.id, self.token, self.bill.id],
+            "employee_claim_bill_edit",
+            args=[self.claim.id, self.bill.id],
         ))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Misread Hotel")
@@ -2065,14 +2036,14 @@ class BillEditTests(TestCase):
         response = self.edit()
         self.assertRedirects(
             response,
-            reverse("claim_followup", args=[self.claim.id, self.token]),
+            reverse("employee_claim_detail", args=[self.claim.id]),
         )
 
     # Proves a missing bill gives 404 rather than a crash
     def test_missing_bill_returns_404(self):
         response = self.client.get(reverse(
-            "claim_followup_bill_edit",
-            args=[self.claim.id, self.token, 9999],
+            "employee_claim_bill_edit",
+            args=[self.claim.id, 9999],
         ))
         self.assertEqual(response.status_code, 404)
 
@@ -2118,6 +2089,15 @@ class DashboardTests(TestCase):
         response = self.client.get(reverse("dashboard"))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Travel")
+
+    def test_dashboard_links_to_employee_account_approvals(self):
+        response = self.client.get(reverse("dashboard"))
+
+        self.assertContains(response, "Employees &amp; account approvals")
+        self.assertContains(
+            response,
+            reverse("employee_accounts"),
+        )
 
     # Proves the headline figure is the sum of the amounts
     def test_total_spend_is_the_sum_of_bills(self):
@@ -2211,7 +2191,7 @@ class EmptyDashboardTests(TestCase):
 
 @override_settings(MEDIA_ROOT=TEMP_MEDIA)
 class RoleAccessTests(TestCase):
-    """HR-only login, public submission, and private employee follow-up."""
+    """Separate HR and employee logins with private employee follow-up."""
 
     def setUp(self):
         self.hr = make_login("hr_role", Profile.Role.HR)
@@ -2224,6 +2204,8 @@ class RoleAccessTests(TestCase):
             department="Sales",
             grade="M2",
         )
+        self.employee.user = self.employee_user
+        self.employee.save(update_fields=["user"])
         self.trip = Trip.objects.create(
             employee=self.employee,
             source="Chennai",
@@ -2233,7 +2215,6 @@ class RoleAccessTests(TestCase):
             status=Trip.Status.COMPLETED,
         )
         self.claim = Claim.objects.create(trip=self.trip)
-        self.token = issue_followup_link(self.claim)
         self.other_employee = Employee.objects.create(
             employee_code="R002",
             name="Other Employee",
@@ -2251,9 +2232,6 @@ class RoleAccessTests(TestCase):
             status=Trip.Status.COMPLETED,
         )
         self.other_claim = Claim.objects.create(trip=self.other_trip)
-        self.other_token = issue_followup_link(
-            self.other_claim, "another-private-followup-token"
-        )
         self.bill = Bill.objects.create(
             claim=self.claim,
             file=SimpleUploadedFile(
@@ -2267,7 +2245,8 @@ class RoleAccessTests(TestCase):
     def as_user(self, user):
         self.client.force_login(user)
 
-    def test_public_can_open_claim_submission(self):
+    def test_employee_can_open_claim_submission(self):
+        self.as_user(self.employee_user)
         response = self.client.get(reverse("claim_create"))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "upload your bills")
@@ -2282,7 +2261,159 @@ class RoleAccessTests(TestCase):
                 "password": "secret-pass-123",
             },
         )
-        self.assertContains(response, "Employee accounts are not used")
+        self.assertContains(response, "employee sign-in page")
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_employee_self_signup_page_is_not_available(self):
+        response = self.client.get("/employee/signup/")
+        self.assertEqual(response.status_code, 404)
+
+    def test_employee_registration_stays_pending_until_hr_approval(self):
+        registration = {
+            "employee_code": "R003",
+            "employee_name": "Pending Employee",
+            "phone": "9000000103",
+            "email": "pending@example.com",
+            "department": "Operations",
+            "grade": "M2",
+            "username": "pending_employee",
+            "password1": "Long-unique-password-830!",
+            "password2": "Long-unique-password-830!",
+        }
+        response = self.client.post(reverse("employee_register"), registration)
+
+        self.assertRedirects(response, reverse("employee_login"))
+        user = User.objects.get(username="pending_employee")
+        employee = Employee.objects.get(employee_code="R003")
+        self.assertFalse(user.is_active)
+        self.assertEqual(employee.user, user)
+        self.assertEqual(user.profile.role, Profile.Role.EMPLOYEE)
+
+        blocked_login = self.client.post(
+            reverse("employee_login"),
+            {
+                "username": "r003",
+                "password": registration["password1"],
+            },
+        )
+        self.assertEqual(blocked_login.status_code, 200)
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+        employee_admin = EmployeeAdmin(Employee, AdminSite())
+        employee_admin.message_user = MagicMock()
+        employee_admin.approve_employee_accounts(
+            None,
+            Employee.objects.filter(pk=employee.pk),
+        )
+        user.refresh_from_db()
+        self.assertTrue(user.is_active)
+        self.assertRedirects(
+            self.client.post(
+                reverse("employee_login"),
+                {
+                    "username": "pending_employee",
+                    "password": registration["password1"],
+                },
+            ),
+            reverse("claim_create"),
+        )
+
+    def test_employee_login_page_links_to_employee_registration(self):
+        response = self.client.get(reverse("employee_login"))
+        self.assertContains(response, "Employee sign in")
+        self.assertContains(
+            response,
+            f'href="{reverse("employee_register")}"',
+        )
+        self.assertNotContains(response, 'name="employee_code"')
+
+    def test_employee_registration_opens_on_its_own_page(self):
+        response = self.client.get(reverse("employee_register"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Create a new employee account")
+        self.assertContains(response, 'name="employee_code"')
+
+    def test_hr_can_approve_a_pending_account_from_employee_accounts_page(self):
+        self.employee_user.is_active = False
+        self.employee_user.save(update_fields=["is_active"])
+        self.client.force_login(self.hr)
+
+        page = self.client.get(reverse("employee_accounts"))
+        self.assertContains(page, "Pending account requests")
+        self.assertContains(page, "legacy_employee")
+        response = self.client.post(
+            reverse("employee_accounts"),
+            {"employee_id": self.employee.pk},
+        )
+
+        self.assertRedirects(response, reverse("employee_accounts"))
+        self.employee_user.refresh_from_db()
+        self.assertTrue(self.employee_user.is_active)
+
+    def test_employee_cannot_open_hr_employee_accounts_page(self):
+        self.client.force_login(self.employee_user)
+        response = self.client.get(reverse("employee_accounts"))
+        self.assertEqual(response.status_code, 403)
+
+    def test_hr_linking_user_to_employee_assigns_employee_role(self):
+        employee_user = User.objects.create_user(username="r002_login")
+        self.other_employee.user = employee_user
+        employee_admin = EmployeeAdmin(Employee, AdminSite())
+
+        employee_admin.save_model(None, self.other_employee, None, change=True)
+
+        self.assertEqual(
+            Profile.objects.get(user=employee_user).role,
+            Profile.Role.EMPLOYEE,
+        )
+
+    def test_employee_login_succeeds_but_hr_cannot_use_employee_login(self):
+        self.employee_user.set_password("employee-secret-123")
+        self.employee_user.save(update_fields=["password"])
+
+        employee_response = self.client.post(
+            reverse("employee_login"),
+            {
+                "username": "legacy_employee",
+                "password": "employee-secret-123",
+            },
+        )
+        self.assertRedirects(employee_response, reverse("claim_create"))
+
+        self.client.logout()
+        self.hr.set_password("hr-secret-123")
+        self.hr.save(update_fields=["password"])
+        hr_response = self.client.post(
+            reverse("employee_login"),
+            {"username": "hr_role", "password": "hr-secret-123"},
+        )
+        self.assertContains(hr_response, "not linked to an employee profile")
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_employee_can_sign_in_using_case_insensitive_employee_id(self):
+        self.employee_user.set_password("employee-secret-123")
+        self.employee_user.save(update_fields=["password"])
+
+        response = self.client.post(
+            reverse("employee_login"),
+            {
+                "username": "r001",
+                "password": "employee-secret-123",
+            },
+        )
+
+        self.assertRedirects(response, reverse("claim_create"))
+        self.assertEqual(
+            int(self.client.session["_auth_user_id"]),
+            self.employee_user.pk,
+        )
+
+    def test_employee_logout_returns_to_employee_signin(self):
+        self.as_user(self.employee_user)
+
+        response = self.client.post(reverse("employee_logout"))
+
+        self.assertRedirects(response, reverse("employee_login"))
         self.assertNotIn("_auth_user_id", self.client.session)
 
     def test_hr_login_succeeds(self):
@@ -2294,6 +2425,14 @@ class RoleAccessTests(TestCase):
         )
         self.assertRedirects(response, reverse("dashboard"))
         self.assertTrue(self.client.session.get_expire_at_browser_close())
+
+    def test_root_clears_session_and_requires_hr_login(self):
+        self.as_user(self.hr)
+
+        response = self.client.get(reverse("home"))
+
+        self.assertRedirects(response, reverse("login"))
+        self.assertNotIn("_auth_user_id", self.client.session)
 
     def test_role_setup_creates_only_hr_with_unusable_password(self):
         script = settings.BASE_DIR / "scripts" / "setup_roles.py"
@@ -2310,7 +2449,11 @@ class RoleAccessTests(TestCase):
     def test_public_routes_and_hr_only_routes_are_separated(self):
         self.assertRedirects(
             self.client.get(reverse("dashboard")),
-            reverse("claim_create"),
+            reverse("login"),
+        )
+        self.assertRedirects(
+            self.client.get(reverse("claim_create")),
+            f"{reverse('employee_login')}?next={reverse('claim_create')}",
         )
         for name, args in [
             ("claim_list", []),
@@ -2349,7 +2492,7 @@ class RoleAccessTests(TestCase):
         self.claim.refresh_from_db()
         self.assertEqual(self.claim.status, Claim.Status.QUERY)
 
-    def test_same_private_link_shows_hr_query_to_employee(self):
+    def test_employee_login_shows_hr_query_on_owned_claim(self):
         self.as_user(self.hr)
         self.claim.status = Claim.Status.SUBMITTED
         self.claim.save(update_fields=["status"])
@@ -2364,31 +2507,20 @@ class RoleAccessTests(TestCase):
             response, reverse("claim_detail", args=[self.claim.id])
         )
 
-        employee_browser = Client()
-        followup = employee_browser.get(
-            reverse("claim_followup", args=[self.claim.id, self.token])
+        self.as_user(self.employee_user)
+        detail = self.client.get(
+            reverse("employee_claim_detail", args=[self.claim.id])
         )
 
-        self.assertEqual(followup.status_code, 200)
-        self.assertContains(followup, "Please attach the hotel bill.")
-        self.assertContains(
-            followup,
-            followup.context["followup_url"],
-        )
+        self.assertEqual(detail.status_code, 200)
+        self.assertContains(detail, "Please attach the hotel bill.")
 
-    def test_hr_session_does_not_show_hr_navigation_on_private_link(self):
+    def test_hr_cannot_open_employee_claim_portal(self):
         self.as_user(self.hr)
-
-        response = self.client.get(
-            reverse("claim_followup", args=[self.claim.id, self.token])
+        self.assertEqual(
+            self.client.get(reverse("employee_claim_list")).status_code,
+            403,
         )
-
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Submit a claim")
-        self.assertNotContains(response, "Dashboard")
-        self.assertNotContains(response, "Claims")
-        self.assertNotContains(response, "Log out")
-        self.assertNotContains(response, "hr_role")
 
     def test_hr_can_search_claims_by_employee_or_id(self):
         self.as_user(self.hr)
@@ -2425,7 +2557,7 @@ class RoleAccessTests(TestCase):
             ("claim_list", []),
             ("claim_detail", [self.claim.id]),
             ("review_claim", [self.claim.id]),
-            ("regenerate_followup_link", [self.claim.id]),
+            ("employee_accounts", []),
         ]:
             with self.subTest(view=name):
                 self.assertEqual(
@@ -2437,49 +2569,56 @@ class RoleAccessTests(TestCase):
             reverse("claim_create"),
         )
 
-    def test_followup_link_is_private_and_scoped_to_one_claim(self):
-        url = reverse(
-            "claim_followup", args=[self.claim.id, self.token]
-        )
-        response = self.client.get(url)
+    def test_employee_claim_list_only_shows_owned_claims(self):
+        self.as_user(self.employee_user)
+        response = self.client.get(reverse("employee_claim_list"))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Cache-Control"], "no-store")
         self.assertEqual(response["Referrer-Policy"], "no-referrer")
-        self.assertContains(response, "Private follow-up link")
-        self.assertContains(response, "HR decision")
-        self.assertNotContains(response, "Send query")
+        self.assertContains(response, f"C-{self.claim.id}")
+        self.assertNotContains(response, f"C-{self.other_claim.id}")
+
+    def test_employee_claim_detail_requires_login_and_ownership(self):
+        anonymous = Client()
+        response = anonymous.get(
+            reverse("employee_claim_detail", args=[self.claim.id])
+        )
+        self.assertRedirects(
+            response,
+            f"{reverse('employee_login')}?next="
+            f"{reverse('employee_claim_detail', args=[self.claim.id])}",
+        )
+
+        self.as_user(self.employee_user)
         self.assertEqual(
             self.client.get(
-                reverse("claim_followup", args=[self.claim.id, "wrong-token"])
+                reverse("employee_claim_detail", args=[self.claim.id])
             ).status_code,
-            404,
+            200,
         )
         self.assertEqual(
             self.client.get(
-                reverse(
-                    "claim_followup",
-                    args=[self.other_claim.id, self.token],
-                )
+                reverse("employee_claim_detail", args=[self.other_claim.id])
             ).status_code,
             404,
         )
 
-    def test_query_explains_that_bill_updates_return_to_hr_review(self):
+    def test_query_explains_that_employee_updates_return_to_hr_review(self):
+        self.as_user(self.employee_user)
         self.claim.status = Claim.Status.QUERY
-        self.claim.save(update_fields=["status"])
+        self.claim.hr_comment = "Please attach the hotel bill."
+        self.claim.save(update_fields=["status", "hr_comment"])
         response = self.client.get(
-            reverse("claim_followup", args=[self.claim.id, self.token])
+            reverse("employee_claim_detail", args=[self.claim.id])
         )
         self.assertContains(
             response,
             "Update the requested details or add a bill.",
         )
 
-    def test_followup_file_access_is_scoped_to_claim(self):
-        url = reverse(
-            "claim_followup_bill_file",
-            args=[self.claim.id, self.token, self.bill.id],
-        )
+    def test_employee_bill_file_access_is_scoped_to_owned_claim(self):
+        self.as_user(self.employee_user)
+        url = reverse("employee_claim_bill_file", args=[self.claim.id, self.bill.id])
         response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Cache-Control"], "no-store")
@@ -2487,31 +2626,38 @@ class RoleAccessTests(TestCase):
         self.assertEqual(
             self.client.get(
                 reverse(
-                    "claim_followup_bill_file",
-                    args=[self.other_claim.id, self.other_token, self.bill.id],
+                    "employee_claim_bill_file",
+                    args=[self.other_claim.id, self.bill.id],
                 )
             ).status_code,
             404,
         )
 
-    def test_private_link_is_read_only_after_final_decision(self):
+    def test_employee_claim_is_read_only_after_final_decision(self):
+        self.as_user(self.employee_user)
         self.claim.status = Claim.Status.APPROVED
         self.claim.save(update_fields=["status"])
         response = self.client.get(reverse(
-            "claim_followup_add_bill",
-            args=[self.claim.id, self.token],
+            "employee_claim_add_bill",
+            args=[self.claim.id],
         ))
         self.assertRedirects(
             response,
-            reverse("claim_followup", args=[self.claim.id, self.token]),
+            reverse("employee_claim_detail", args=[self.claim.id]),
         )
         self.assertEqual(
             self.client.get(reverse(
-                "claim_followup_bill_edit",
-                args=[self.claim.id, self.token, self.bill.id],
+                "employee_claim_bill_edit",
+                args=[self.claim.id, self.bill.id],
             )).status_code,
             302,
         )
+
+    def test_old_token_followup_urls_are_not_routed(self):
+        response = self.client.get(
+            f"/claims/{self.claim.id}/access/old-token/"
+        )
+        self.assertEqual(response.status_code, 404)
 
 
 @override_settings(MEDIA_ROOT=TEMP_MEDIA)
@@ -2537,19 +2683,12 @@ class DataScriptTests(TestCase):
         )
         self.claim = Claim.objects.create(trip=self.trip)
 
-    def test_reset_data_deletes_claim_and_trip_reviews_first(self):
+    def test_reset_data_deletes_claim_reviews_first(self):
         ClaimReview.objects.create(
             claim=self.claim,
             reviewer=self.hr,
             previous_status=Claim.Status.SUBMITTED,
             new_status=Claim.Status.FLAGGED,
-            comment="Script test",
-        )
-        TripReview.objects.create(
-            trip=self.trip,
-            reviewer=self.hr,
-            previous_status=Trip.Status.PENDING,
-            new_status=Trip.Status.COMPLETED,
             comment="Script test",
         )
 
@@ -2561,7 +2700,6 @@ class DataScriptTests(TestCase):
         self.assertEqual(Trip.objects.count(), 0)
         self.assertEqual(Employee.objects.count(), 0)
         self.assertEqual(ClaimReview.objects.count(), 0)
-        self.assertEqual(TripReview.objects.count(), 0)
 
     def test_reset_removes_uploaded_bill_files(self):
         bill = Bill.objects.create(

@@ -4,24 +4,13 @@
 {% block title %}Claim C-{{ claim.id }}{% endblock %}
 
 {% block content %}
-{% if followup_token %}
-  <a class="backlink" href="{% url 'claim_followup' claim.id followup_token %}">Claim C-{{ claim.id }}</a>
+{% if employee_view %}
+  <a class="backlink" href="{% url 'employee_claim_list' %}">← My claims</a>
 {% else %}
   <a class="backlink" href="{% url 'claim_list' %}">← All claims</a>
 {% endif %}
 
-{% if followup_token %}
-  <div class="card"><div class="card-body">
-    <strong>Private follow-up link</strong>
-    <p class="helptext">Save this link to view HR updates. Anyone with it can access your claim, so keep it private.</p>
-    <p class="followup-url"><a href="{{ followup_url }}">{{ followup_url }}</a></p>
-    {% if claim.status == "query" %}
-      <p class="helptext">Update the requested details or add a bill. Saving sends the claim back to HR.</p>
-    {% endif %}
-  </div></div>
-{% endif %}
-
-{% if followup_token and analysis_pending %}
+{% if employee_view and analysis_pending %}
   <div class="card analysis-progress" id="analysis-progress">
     <div class="card-body">
       <strong>Analyzing your bills</strong>
@@ -29,7 +18,7 @@
         Claim saved. Checking bills now; this page will update when complete.
       </p>
       <form id="analysis-form"
-            action="{% url 'claim_followup_analyze' claim.id followup_token %}"
+            action="{% url 'employee_claim_analyze' claim.id %}"
             method="post">
         {% csrf_token %}
         <button class="btn btn-primary" type="submit">Continue analysis</button>
@@ -116,9 +105,9 @@
     </div>
   </div>
 
-  {% if followup_token and can_upload_bills %}
+  {% if employee_view and can_upload_bills %}
     <div class="actions" style="margin-top: 14px;">
-      <a class="btn btn-sm btn-primary" href="{% url 'claim_followup_add_bill' claim.id followup_token %}">+ Add a bill</a>
+      <a class="btn btn-sm btn-primary" href="{% url 'employee_claim_add_bill' claim.id %}">+ Add a bill</a>
     </div>
   {% endif %}
 </div>
@@ -191,8 +180,8 @@
                 <td>{{ bill.gst_number|default:"—" }}{% if bill.ocr_gst %} <span class="tag-small tag-check">OCR check</span>{% endif %}</td>
                 <td class="nowrap">
                   {% if bill.file %}
-                    {% if followup_token %}
-                      {% url 'claim_followup_bill_file' claim.id followup_token bill.id as bill_document_url %}
+                    {% if employee_view %}
+                      {% url 'employee_claim_bill_file' claim.id bill.id as bill_document_url %}
                     {% else %}
                       {% url 'bill_file' bill.id as bill_document_url %}
                     {% endif %}
@@ -209,8 +198,8 @@
                       <p class="document-advisory"><strong>Advisory only:</strong> {{ bill.document_advisories }}</p>
                     {% endif %}
                   {% endif %}
-                  {% if followup_token and can_upload_bills %}
-                    {% if bill.file %} · {% endif %}<a href="{% url 'claim_followup_bill_edit' claim.id followup_token bill.id %}">Edit</a>
+                  {% if employee_view and can_upload_bills %}
+                    {% if bill.file %} · {% endif %}<a href="{% url 'employee_claim_bill_edit' claim.id bill.id %}">Edit</a>
                   {% endif %}
                 </td>
               </tr>
@@ -249,19 +238,6 @@
           {% else %}
             <p class="hint">This request has a final decision.</p>
           {% endif %}
-          {% if regenerated_followup_url %}
-            <div class="card" style="margin-top: 16px;">
-              <div class="card-body">
-                <strong>New private follow-up link</strong>
-                <p class="helptext">The previous link is no longer valid. Copy and send this link securely; it is shown only once.</p>
-                <p><a href="{{ regenerated_followup_url }}">{{ regenerated_followup_url }}</a></p>
-              </div>
-            </div>
-          {% endif %}
-          <form method="post" action="{% url 'regenerate_followup_link' claim.id %}" style="margin-top: 14px;">
-            {% csrf_token %}
-            <button type="submit" class="btn">Regenerate follow-up link</button>
-          </form>
         </div>
       </div>
     {% else %}
@@ -279,7 +255,13 @@
           {% else %}
             <p class="hint">No comment from HR yet.</p>
           {% endif %}
-          <p class="helptext">Use this link to view updates, add bills, or correct details.</p>
+          {% if employee_view and claim.status == "query" %}
+            <p class="helptext">Update the requested details or add a bill. Saving sends the claim back to HR review.</p>
+          {% elif employee_view %}
+            <p class="helptext">Check this page for status updates and feedback from HR.</p>
+          {% else %}
+            <p class="helptext">Employees can sign in to view this claim and respond to HR queries.</p>
+          {% endif %}
         </div>
       </div>
     {% endif %}

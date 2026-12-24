@@ -1,15 +1,10 @@
-"""Read a folder of bill images and write what the OCR extracted.
+"""Run OCR on the bill images in sample_bills/ and write the readings.
 
     .\\venv\\Scripts\\python.exe scripts\\scan_bills.py
 
-The folder is set below. Output goes to docs/sample_bill_reads.csv, with the
-"true_*" columns filled from TRUTH: a human read the bills, the program did
-not. Keeping the two side by side is what turns "it read something" into
-"it read the right thing".
-
-Four of the fourteen bills are handwritten notes. Tesseract is a printed-text
-engine, so those rows are expected to be empty; they are marked kind=handwritten
-and left out of the printed-bill accuracy line.
+Output goes to docs/sample_bill_reads.csv with ground-truth columns from
+TRUTH. Handwritten bills are marked kind=handwritten and excluded from the
+printed-bill accuracy summary.
 """
 
 import csv
@@ -31,7 +26,7 @@ from expense.ocr import (
     read_bill,
 )
 
-FOLDER = BASE_DIR / "mentor_bills"
+FOLDER = BASE_DIR / "sample_bills"
 ENGINE = provider()
 OUT = BASE_DIR / "docs" / (
     "sample_bill_reads.csv" if ENGINE == "tesseract"
@@ -90,7 +85,7 @@ def _same_amount(got, want):
 
 def main():
     if not FOLDER.is_dir():
-        raise FileNotFoundError(f"Mentor bill folder not found: {FOLDER}")
+        raise FileNotFoundError(f"Bill folder not found: {FOLDER}")
 
     rows = []
     for path in sorted(FOLDER.iterdir()):

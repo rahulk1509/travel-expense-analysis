@@ -3,11 +3,7 @@
 {% block title %}Edit bill · C-{{ bill.claim.id }}{% endblock %}
 
 {% block content %}
-{% if followup_token %}
-  <a class="backlink" href="{% url 'claim_followup' bill.claim.id followup_token %}">← Claim C-{{ bill.claim.id }}</a>
-{% else %}
-  <a class="backlink" href="{% url 'claim_detail' bill.claim.id %}">← Claim C-{{ bill.claim.id }}</a>
-{% endif %}
+<a class="backlink" href="{% url 'employee_claim_detail' bill.claim.id %}">← Claim C-{{ bill.claim.id }}</a>
 
 <div class="page-head">
   <div>
@@ -83,11 +79,7 @@
 
     <div class="actions" style="margin-top: 6px;">
       <button type="submit" class="btn btn-primary btn-lg">Save and recheck</button>
-      {% if followup_token %}
-        <a class="btn btn-lg" href="{% url 'claim_followup' bill.claim.id followup_token %}">Cancel</a>
-      {% else %}
-        <a class="btn btn-lg" href="{% url 'claim_detail' bill.claim.id %}">Cancel</a>
-      {% endif %}
+      <a class="btn btn-lg" href="{% url 'employee_claim_detail' bill.claim.id %}">Cancel</a>
     </div>
   </div>
 </form>
@@ -98,11 +90,7 @@
     <div class="card-head">
       <h2>Original scan</h2>
       <span class="hint">
-        {% if followup_token %}
-          {% url 'claim_followup_bill_file' bill.claim.id followup_token bill.id as bill_document_url %}
-        {% else %}
-          {% url 'bill_file' bill.id as bill_document_url %}
-        {% endif %}
+        {% url 'employee_claim_bill_file' bill.claim.id bill.id as bill_document_url %}
         <a href="{{ bill_document_url }}">Open original document</a>
       </span>
     </div>

@@ -1,75 +1,50 @@
 # Travel Expense Analysis
 
 A Django web application for submitting, checking, and reviewing employee
-travel expenses. It was built for Leapgreen Energy as an internship project.
+travel expense claims. Built for Leap Green Energy as an internship project.
 
-## What the application does
+## How it works
 
-1. An employee enters trip details and uploads several bills.
-2. The app reads the bills locally with Tesseract OCR.
-3. It checks the extracted details against travel policy limits.
-4. HR reviews the claims and approves, rejects, or queries them.
-5. The employee uses a private link to view the decision and update bills.
+1. An employee requests an account and signs in after HR approves it.
+2. The employee enters trip details and uploads bill photos or PDFs.
+3. Tesseract OCR runs locally and suggests bill date, amount, vendor, GSTIN,
+   and category. OCR results are suggestions; employees and HR verify them.
+4. Policy checks compare bills with configured limits and flag out-of-date
+   bills, duplicates, and missing details.
+5. HR reviews the claim, bills, and flags, then approves, rejects, or queries it.
+6. The employee signs in to see the decision, correct bills, or add bills.
+   Saving a change re-runs the checks and returns the claim to HR's queue.
 
-OCR results are suggestions, not confirmed facts. Employees and HR should
-compare OCR values with the original bill.
-
-## User roles
+## Roles
 
 | Role | What they can do |
 |---|---|
-| Employee | Submit a claim; add or correct bills through a private link |
-| HR | Log in, search claims, review bills, decide claims, and change policy limits |
+| Employee | Request an account, sign in after HR approval, submit claims, and add or correct bills on their own claims |
+| HR | Approve employee accounts, review and search claims, decide claims, export CSV, and edit policy limits in Django admin |
 
-Employees do not need accounts. An employee is identified by the information
-entered in the claim form, so HR must verify it before approval.
+Employees request an account at `/employee/register/`. The account is inactive
+until HR approves it on the **Employees** page. The employee's name,
+department, and ID then come from the saved profile and cannot be changed on
+the claim form.
 
-## Claim workflow
+## Features
 
-```text
-Employee submits trip + bills
-          |
-          v
-Local OCR and policy checks
-          |
-          v
-Private follow-up link issued
-          |
-          v
-HR approves, rejects, or queries
-          |
-          v
-Employee can add/correct bills if queried
-          |
-          v
-Updated claim returns to HR review
-```
-
-For a query or rejection, HR must enter a comment. Editing and saving a bill
-automatically reruns policy checks and returns a queried claim to the review
-queue.
-
-## Main features
-
-- Multiple bill uploads for one claim
-- JPG, PNG, WebP, and PDF support
-- Local Tesseract OCR
-- EXIF image rotation and OpenCV image preprocessing
-- PDF selectable-text extraction
+- Multiple bill uploads per claim (JPG, PNG, WebP, PDF, up to 10 MB each)
+- Local Tesseract OCR with EXIF rotation, upscaling, CLAHE contrast, and PDF
+  text extraction
+- Optional PaddleOCR engine (`OCR_PROVIDER=paddle`), with fallback to Tesseract
 - GSTIN format and checksum validation
-- Exact duplicate-bill detection
-- Policy checks for hotel, food, travel, and local transport
-- OCR, file, and policy findings shown clearly
-- HR search and status filters
-- Claims CSV export
-- Private, token-based employee follow-up links
-- HR link regeneration
-- Claim decision history
+- Policy checks: hotel limit per night, food limit per day, trip dates,
+  duplicate bills, missing details, missing policy configuration
+- OCR suggestion markers so filled-in values are easy to spot
+- Exact duplicate detection by file hash across all claims
+- HR claim search, status filters, and CSV export
+- Decision history with comment required for query or reject
 - Advisory-only blur and document-metadata warnings
 
-## Quick start
+## Setup
 
-### 1. Install Python dependencies
+### 1. Python environment
 
 ```powershell
 python -m venv venv
@@ -77,21 +52,15 @@ python -m venv venv
 pip install -r requirements.txt
 ```
 
-### 2. Install Tesseract OCR
+### 2. Tesseract OCR
 
-Install Tesseract for Windows. The default executable is:
-
-```text
-C:\Program Files\Tesseract-OCR\tesseract.exe
-```
-
-If Tesseract is installed elsewhere, set:
+Install Tesseract for Windows. If it is not on `PATH`, set:
 
 ```powershell
-$env:TESSERACT_CMD="D:\Apps\Tesseract-OCR\tesseract.exe"
+$env:TESSERACT_CMD="C:\Program Files\Tesseract-OCR\tesseract.exe"
 ```
 
-### 3. Prepare the database
+### 3. Database and accounts
 
 ```powershell
 .\venv\Scripts\python.exe manage.py migrate
@@ -100,73 +69,72 @@ $env:TESSERACT_CMD="D:\Apps\Tesseract-OCR\tesseract.exe"
 .\venv\Scripts\python.exe manage.py changepassword hr_demo
 ```
 
-### 4. Start the application
+`setup_roles.py` creates an `hr_demo` HR login with no password until you set
+one. `seed_policy.py` loads city tiers and policy limits.
+
+### 4. Run
 
 ```powershell
 .\venv\Scripts\python.exe manage.py runserver 8000
 ```
 
-Open:
-
-- Employee submission: <http://127.0.0.1:8000/claims/new/>
+- Employee sign in: <http://127.0.0.1:8000/employee/login/>
 - HR login: <http://127.0.0.1:8000/login/>
 
-## Demo
-
-The project does not preload claims or bills. Start with an empty claims list
-and create a claim live using a bill you provide. For setup and a timed
-presentation script, see [Demo Walkthrough](docs/demo_walkthrough.md).
-
-Clear claims, bills, trips, and employees:
+To clear claims, bills, trips, and employees before a demo:
 
 ```powershell
 .\venv\Scripts\python.exe manage.py shell -c "exec(open(r'scripts/reset_data.py', encoding='utf-8').read())"
 ```
 
-The reset script also removes uploaded bill files. It keeps policy settings
-and HR accounts.
+This also deletes uploaded bill files. Policy limits and HR accounts are kept.
 
-## Important pages
+## Pages
 
 | URL | Purpose |
 |---|---|
-| `/claims/new/` | Public employee claim submission |
-| `/claims/<id>/access/<token>/` | Private employee follow-up page |
+| `/employee/login/` | Employee sign in |
+| `/employee/register/` | Request an employee account |
+| `/employee/claims/` | Signed-in employee's claims |
+| `/employee/claims/<id>/` | Claim detail for the signed-in employee |
+| `/claims/new/` | Submit a claim |
 | `/login/` | HR login |
-| `/` | HR dashboard |
-| `/claims/` | HR claim queue, filters, and search |
-| `/claims/<id>/` | Claim details and HR decision |
-| `/reports/claims.csv` | Download claim and bill data as CSV |
-| `/admin/` | Change policy limits and city tiers |
+| `/` | Clears the session and redirects to HR login |
+| `/hr/` | HR dashboard |
+| `/hr/employees/` | Approve employee accounts |
+| `/claims/` | HR claim queue |
+| `/claims/<id>/` | Claim detail and decision form |
+| `/reports/claims.csv` | CSV export |
+| `/admin/` | Employee records, policy limits, city tiers |
 
-## Policy coverage
+## Policy coverage and limits
 
-The app currently implements:
+Implemented:
 
-- Accommodation limits per bill night
-- Boarding amounts summed by bill date
-- Exact duplicate bill detection
+- Accommodation limit per bill night (room charge excluding tax)
+- Boarding limit per bill date
 - Bills outside trip dates
-- Missing or unreadable bill values
-- Missing policy-limit reporting
-- HR comments and advance recording
+- Exact duplicate files and matching date/amount/GSTIN within an employee's bills
+- Missing bill details and changed files
+- Missing policy configuration reported as `policy_missing` for HR judgement
 
-The following are not fully implemented:
+Not implemented:
 
 - Travel-mode entitlements
-- TRF, HoD, or higher-mode approval chains
+- TRF, HoD, or higher approval chains
 - Advance timing and clearing deadlines
 - Submission deadlines
-- Non-reimbursable expense categories
+- Non-reimbursable categories
 - Laundry, baggage, parking, conference, hospitality, and overseas rules
 
-M1/M2/M3 is currently mapped to policy Levels 2/3/4. This mapping must be
-confirmed by HR or the mentor before production use.
+Employee grades M1/M2/M3 map to policy Levels 2/3/4 in `GRADE_TO_LEVEL`
+(`expense/models.py`). Confirm this mapping with HR before production use.
+Grades and city tiers are edited in Django admin; an unlisted city uses Tier C.
 
 ## OCR accuracy
 
-The project contains 14 mentor-provided real bills: 10 printed and 4 handwritten.
-On the 10 printed bills, the latest Tesseract rescan measured:
+The test sample contains 14 bills (10 printed, 4 handwritten). On the 10
+printed bills, the current Tesseract pipeline produces:
 
 | Field | Result |
 |---|---:|
@@ -175,18 +143,16 @@ On the 10 printed bills, the latest Tesseract rescan measured:
 | GSTIN | 5/9 (56%) |
 | Vendor | 1/10 (10%) |
 
-Handwritten slips are not included in these percentages.
-OCR values are always shown as suggestions.
-
-Full details are in:
-
-- [OCR accuracy report](docs/accuracy_report.md)
-- [Per-bill OCR readings](docs/sample_bill_reads.csv)
+Handwritten slips are excluded from these figures. The sample is small, so
+treat the numbers as indicative. Details are in
+[docs/accuracy_report.md](docs/accuracy_report.md) and
+[docs/sample_bill_reads.csv](docs/sample_bill_reads.csv). Re-run the scan with
+`scripts/scan_bills.py`.
 
 ## Optional LLM extraction
 
-The optional LLM adapter is disabled by default. When enabled, it sends OCR
-text, not bill images, to an OpenRouter-compatible provider.
+Off by default. When enabled, it sends OCR text (not images) to an
+OpenRouter-compatible provider and only fills fields still left empty:
 
 ```powershell
 $env:LLM_EXTRACTION="1"
@@ -194,48 +160,29 @@ $env:OPENROUTER_API_KEY="your-key"
 $env:OPENROUTER_MODEL="openrouter/auto"
 ```
 
-Do not enable it for real bills unless the organisation accepts the external
-text-processing privacy risk.
-
 ## Tests
-
-Run all tests:
 
 ```powershell
 .\venv\Scripts\python.exe manage.py test
-```
-
-The last full-suite run passed 188 tests; the two demo seed/reset integration
-tests added afterwards also pass.
-
-Check migrations:
-
-```powershell
+.\venv\Scripts\python.exe manage.py check
 .\venv\Scripts\python.exe manage.py makemigrations --check --dry-run
 ```
 
-Check Django configuration:
+The full suite has 204 tests covering models, OCR parsing, policy checks,
+workflow, roles, private file access, and scripts.
 
-```powershell
-.\venv\Scripts\python.exe manage.py check
+## Project structure
+
+```text
+expense/             Django app (models, views, forms, OCR, checks, templates)
+expense_project/     settings and URLs
+scripts/             role setup, policy seed, reset, OCR evaluation scripts
+docs/                technical design, HR guide, OCR accuracy report
+sample_bills/        local bill images used for OCR checks (not committed)
 ```
 
 ## Documentation
 
 - [HR user guide](docs/hr_user_guide.md)
-- [5-minute demo walkthrough](docs/demo_walkthrough.md)
-- [Project study guide and mentor Q&A](docs/project_study_guide.md)
 - [Technical design](docs/technical_design.md)
-- [Progress report](docs/progress_report.md)
 - [OCR accuracy report](docs/accuracy_report.md)
-
-## Project structure
-
-```text
-expense/             Django application
-expense_project/     settings and project URLs
-scripts/             setup, policy, demo, reset, and OCR scripts
-docs/                reports and user documentation
-mentor_bills/        local mentor bill images
-templates/           Django HTML pages
-```

@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+
+{% block title %}Employee accounts{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1 class="page-title">Employee <span class="accent">accounts</span></h1>
+    <div class="rule"></div>
+    <p class="page-meta">Review account requests and manage employee access.</p>
+  </div>
+  <div class="actions">
+    <a class="btn" href="{% url 'dashboard' %}">Back to dashboard</a>
+    {% if user.is_staff %}
+      <a class="btn" href="{% url 'admin:expense_employee_changelist' %}">Edit employee records</a>
+    {% endif %}
+  </div>
+</div>
+
+<div class="stats">
+  <div class="stat">
+    <div class="num">{{ total_employees }}</div>
+    <span class="lbl">Employee records</span>
+  </div>
+  <div class="stat{% if pending_count %} is-warn{% endif %}">
+    <div class="num">{{ pending_count }}</div>
+    <span class="lbl">Awaiting approval</span>
+  </div>
+  <div class="stat">
+    <div class="num">{{ active_count }}</div>
+    <span class="lbl">Active accounts</span>
+  </div>
+  <div class="stat">
+    <div class="num">{{ unlinked_count }}</div>
+    <span class="lbl">No login linked</span>
+  </div>
+</div>
+
+<section class="card account-section">
+  <div class="card-head">
+    <h2>Pending account requests</h2>
+    <span class="hint">{{ pending_count }} awaiting review</span>
+  </div>
+  {% if pending_employees %}
+    <div class="table-scroll">
+      <table class="data">
+        <thead>
+          <tr>
+            <th>Employee</th>
+            <th>Employee ID</th>
+            <th>Department</th>
+            <th>Username</th>
+            <th>Status</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for employee in pending_employees %}
+            <tr>
+              <td class="strong">{{ employee.name }}</td>
+              <td>{{ employee.employee_code }}</td>
+              <td>{{ employee.department }}</td>
+              <td>{{ employee.user.get_username }}</td>
+              <td><span class="badge badge-query">Pending approval</span></td>
+              <td>
+                <form method="post" action="{% url 'employee_accounts' %}">
+                  {% csrf_token %}
+                  <input type="hidden" name="employee_id" value="{{ employee.pk }}">
+                  <button class="btn btn-primary btn-sm" type="submit">Approve</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="card-body empty-state">
+      No new employee account requests are waiting for approval.
+    </div>
+  {% endif %}
+</section>
+
+<section class="card account-section">
+  <div class="card-head">
+    <h2>Employee directory</h2>
+    <span class="hint">{{ directory_employees|length }} employees</span>
+  </div>
+  {% if directory_employees %}
+    <div class="table-scroll">
+      <table class="data">
+        <thead>
+          <tr>
+            <th>Employee</th>
+            <th>Employee ID</th>
+            <th>Department</th>
+            <th>Username</th>
+            <th>Account status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for employee in directory_employees %}
+            <tr>
+              <td class="strong">{{ employee.name }}</td>
+              <td>{{ employee.employee_code }}</td>
+              <td>{{ employee.department }}</td>
+              <td>{% if employee.user %}{{ employee.user.get_username }}{% else %}<span class="hint">-</span>{% endif %}</td>
+              <td>
+                {% if employee.user %}
+                  <span class="badge badge-approved">Active</span>
+                {% else %}
+                  <span class="badge badge-submitted">No login</span>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="card-body empty-state">No other employee records yet.</div>
+  {% endif %}
+</section>
+{% endblock %}

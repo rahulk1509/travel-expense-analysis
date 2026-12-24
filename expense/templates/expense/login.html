@@ -9,7 +9,7 @@
       <h2>Log in</h2>
     </div>
     <div class="card-body">
-      <p class="page-meta">HR sign-in. Employees use a private link to track claims.</p>
+      <p class="page-meta">HR sign-in. Employees should use the employee sign-in page.</p>
 
       {{ form.non_field_errors }}
 
@@ -30,6 +30,7 @@
           <button type="submit" class="btn btn-primary btn-lg btn-block">Log in</button>
         </div>
       </form>
+      <p class="helptext">Employee? <a href="{% url 'employee_login' %}">Sign in here</a>.</p>
     </div>
   </div>
 </div>
