@@ -29,6 +29,7 @@ from .forms import (
     EmployeeBillForm,
     EmployeeClaimForm,
     EmployeeRegistrationForm,
+    HRAuthenticationForm,
     HRClaimReviewForm,
 )
 from .llm_extract import extract_with_llm, is_enabled as llm_enabled
@@ -39,6 +40,7 @@ from .models import (
     ClaimReview,
     Employee,
     MAX_MONEY,
+    MAX_UPLOAD_BYTES,
     Profile,
     role_for,
 )
@@ -67,6 +69,8 @@ def is_employee(user):
 
 
 class HRLoginView(LoginView):
+    authentication_form = HRAuthenticationForm
+
     def form_valid(self, form):
         if not is_hr(form.get_user()):
             form.add_error(
@@ -389,7 +393,11 @@ def claim_create(request):
     response = render(
         request,
         "expense/claim_create.html",
-        {"form": claim_form, "employee": employee},
+        {
+            "form": claim_form,
+            "employee": employee,
+            "max_upload_bytes": MAX_UPLOAD_BYTES,
+        },
     )
     response["Cache-Control"] = "no-store"
     response["X-Robots-Tag"] = "noindex, nofollow"
@@ -702,12 +710,33 @@ def employee_claim_add_bill(request, claim_id):
         form = EmployeeBillForm(request.POST, request.FILES)
         form.fields["file"].required = True
         if form.is_valid():
+            uploads = form.cleaned_data["file"]
+            fields = form.bill_fields()
+            batch = len(uploads) > 1
+            created = []
             with transaction.atomic():
-                bill = form.save(commit=False)
-                bill.claim = claim
-                bill.save()
-                bill.file_sha256 = bill.calculate_file_sha256()
-                bill.save(update_fields=["file_sha256"])
+                for upload in uploads:
+                    bill = Bill(
+                        claim=claim,
+                        file=upload,
+                        ocr_status=(
+                            Bill.OcrStatus.PENDING
+                            if batch
+                            else Bill.OcrStatus.COMPLETE
+                        ),
+                        **fields,
+                    )
+                    bill.save()
+                    bill.file_sha256 = bill.calculate_file_sha256()
+                    bill.save(update_fields=["file_sha256"])
+                    created.append(bill)
+            if batch:
+                # The claim page reads queued bills one by one via the
+                # analyze endpoint, the same way a new claim is processed.
+                return _private_response(
+                    redirect("employee_claim_detail", claim_id=claim.id)
+                )
+            bill = created[0]
             filled = fill_from_ocr(bill)
             check_claim(claim)
             sync_claim_status(claim, force=True)
@@ -724,6 +753,7 @@ def employee_claim_add_bill(request, claim_id):
         "form": form,
         "has_claims": True,
         "claim": claim,
+        "max_upload_bytes": MAX_UPLOAD_BYTES,
     })
     return _private_response(response)
 

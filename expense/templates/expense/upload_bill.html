@@ -5,10 +5,11 @@
 {% block content %}
 <div class="page-head">
   <div>
-    <h1 class="page-title">Add a <span class="accent">bill</span></h1>
+    <h1 class="page-title">Add <span class="accent">bills</span></h1>
     <div class="rule"></div>
     <p class="page-meta">
-      Add a bill. Check OCR suggestions against the original; enter details manually if needed.
+      Upload one or more bills at the same time. Leave the details blank and
+      OCR will read each bill, or fill them in to apply them to every bill.
     </p>
   </div>
 </div>
@@ -21,11 +22,16 @@
     {% endif %}
 
     <div class="field field-full">
-      <label for="{{ form.file.id_for_label }}">Bill document (JPG, PNG, WebP or PDF)</label>
-      {{ form.file }}
-      {% if form.file.help_text %}<span class="helptext">{{ form.file.help_text }}</span>{% endif %}
+      <label for="{{ form.file.id_for_label }}">Bill documents (JPG, PNG, WebP or PDF)</label>
+      {% include "expense/_bill_uploader.html" with field=form.file max_upload_bytes=max_upload_bytes %}
       {{ form.file.errors }}
     </div>
+
+    <h3 class="form-section">Bill details (optional)</h3>
+    <p class="helptext" style="margin-bottom: 14px;">
+      Leave blank and OCR fills each bill as a suggestion. Details you type
+      here apply to every bill in this upload; you can edit each bill later.
+    </p>
 
     <div class="form-grid">
       <div class="field">
@@ -80,7 +86,7 @@
     </div>
 
     <div class="actions" style="margin-top: 6px;">
-      <button type="submit" class="btn btn-primary btn-lg">Upload bill</button>
+      <button type="submit" class="btn btn-primary btn-lg">Upload bills</button>
       <a class="btn btn-lg" href="{% url 'employee_claim_detail' claim.id %}">Cancel</a>
     </div>
   </div>

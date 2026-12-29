@@ -1287,6 +1287,45 @@ class ClaimCreateTests(TestCase):
         self.assertNotContains(response, "advance_amount")
         self.assertContains(response, 'name="bills"')
         self.assertContains(response, "multiple")
+        self.assertContains(response, "data-bill-uploader")
+        self.assertContains(response, "Drag &amp; drop your bills here")
+
+    def test_one_invalid_bill_rejects_the_whole_batch(self):
+        response = self.submit(
+            bills=[
+                SimpleUploadedFile(
+                    "hotel.jpg", b"hotel bill", content_type="image/jpeg"
+                ),
+                SimpleUploadedFile(
+                    "notes.html", b"<html>bad</html>", content_type="text/html"
+                ),
+            ]
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Bill 2 (notes.html)")
+        self.assertContains(response, "JPG, PNG or WebP")
+        self.assertEqual(Claim.objects.count(), 0)
+        self.assertEqual(Trip.objects.count(), 0)
+        self.assertEqual(Bill.objects.count(), 0)
+
+    @patch("expense.views.read_bill", return_value="HOTEL TAJ")
+    def test_three_bills_upload_in_one_request(self, mock_read):
+        response = self.submit(
+            bills=[
+                SimpleUploadedFile(
+                    f"bill{i}.jpg", f"bill {i}".encode(),
+                    content_type="image/jpeg",
+                )
+                for i in range(1, 4)
+            ]
+        )
+        self.assertEqual(response.status_code, 302)
+        claim = Claim.objects.get()
+        self.assertEqual(claim.bill_set.count(), 3)
+        for bill in claim.bill_set.all():
+            self.assertEqual(bill.ocr_status, Bill.OcrStatus.PENDING)
+            self.assertEqual(len(bill.file_sha256), 64)
+        mock_read.assert_not_called()
 
     def test_invalid_bill_file_prevents_claim_creation(self):
         response = self.submit(
@@ -1821,6 +1860,117 @@ class UploadBillOcrTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Only auto fare")
         self.assertEqual(Bill.objects.count(), 0)
+
+    def add_bill_url(self):
+        return reverse("employee_claim_add_bill", args=[self.claim.pk])
+
+    def test_add_bill_page_supports_multiple_files(self):
+        response = self.client.get(self.add_bill_url())
+        self.assertContains(response, 'name="file"')
+        self.assertContains(response, "multiple")
+        self.assertContains(response, "data-bill-uploader")
+        self.assertContains(response, "Upload one or more bills")
+
+    def test_empty_add_bill_upload_is_rejected(self):
+        response = self.client.post(self.add_bill_url(), {"category": "hotel"})
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "This field is required")
+        self.assertEqual(self.claim.bill_set.count(), 0)
+
+    def test_one_bad_file_rejects_the_whole_add_bill_batch(self):
+        response = self.client.post(
+            self.add_bill_url(),
+            {
+                "file": [
+                    SimpleUploadedFile(
+                        "bill.jpg", b"bill", content_type="image/jpeg"
+                    ),
+                    SimpleUploadedFile(
+                        "bad.html", b"<script></script>", content_type="text/html"
+                    ),
+                ],
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "bad.html")
+        self.assertContains(response, "JPG, PNG or WebP")
+        self.assertEqual(self.claim.bill_set.count(), 0)
+
+    @patch("expense.views.read_bill")
+    def test_multiple_added_bills_are_queued_then_analyzed(self, mock_read):
+        mock_read.side_effect = [
+            "HOTEL TAJ\nBill Date: 02/11/2026\nGrand Total 4000.00",
+            "ANNA RESTAURANT\nBill Date: 03/11/2026\nGrand Total 600.00",
+        ]
+        response = self.client.post(
+            self.add_bill_url(),
+            {
+                "file": [
+                    SimpleUploadedFile(
+                        "hotel.jpg", b"hotel bytes", content_type="image/jpeg"
+                    ),
+                    SimpleUploadedFile(
+                        "meal.jpg", b"meal bytes", content_type="image/jpeg"
+                    ),
+                ],
+            },
+        )
+        self.assertRedirects(
+            response,
+            reverse("employee_claim_detail", args=[self.claim.pk]),
+        )
+        bills = list(self.claim.bill_set.order_by("id"))
+        self.assertEqual(len(bills), 2)
+        self.assertEqual(
+            [bill.ocr_status for bill in bills],
+            [Bill.OcrStatus.PENDING, Bill.OcrStatus.PENDING],
+        )
+        mock_read.assert_not_called()
+
+        claim_page = self.client.get(response["Location"])
+        self.assertContains(claim_page, "Analyzing your bills")
+        analysis = self.client.post(reverse(
+            "employee_claim_analyze", kwargs={"claim_id": self.claim.pk}
+        ))
+        self.assertFalse(analysis.json()["processing"])
+        self.assertEqual(mock_read.call_count, 2)
+        bills = list(self.claim.bill_set.order_by("id"))
+        self.assertEqual(
+            [bill.amount for bill in bills],
+            [Decimal("4000.00"), Decimal("600.00")],
+        )
+        self.assertEqual(
+            [bill.category for bill in bills], ["hotel", "food"]
+        )
+        self.assertEqual(
+            [bill.ocr_status for bill in bills],
+            [Bill.OcrStatus.COMPLETE, Bill.OcrStatus.COMPLETE],
+        )
+
+    @patch("expense.views.read_bill", return_value="HOTEL TAJ")
+    def test_shared_details_apply_to_every_added_bill(self, mock_read):
+        response = self.client.post(
+            self.add_bill_url(),
+            {
+                "category": "food",
+                "file": [
+                    SimpleUploadedFile(
+                        "first.jpg", b"first", content_type="image/jpeg"
+                    ),
+                    SimpleUploadedFile(
+                        "second.jpg", b"second", content_type="image/jpeg"
+                    ),
+                ],
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        bills = list(self.claim.bill_set.order_by("id"))
+        self.assertEqual([bill.category for bill in bills], ["food", "food"])
+        self.assertEqual(
+            [bill.ocr_status for bill in bills],
+            [Bill.OcrStatus.PENDING, Bill.OcrStatus.PENDING],
+        )
+        mock_read.assert_not_called()
 
 
 
@@ -2365,6 +2515,32 @@ class RoleAccessTests(TestCase):
         self.assertEqual(
             Profile.objects.get(user=employee_user).role,
             Profile.Role.EMPLOYEE,
+        )
+
+    def test_wrong_credentials_show_short_error(self):
+        self.employee_user.set_password("employee-secret-123")
+        self.employee_user.save(update_fields=["password"])
+        employee_response = self.client.post(
+            reverse("employee_login"),
+            {"username": "legacy_employee", "password": "wrong-password"},
+        )
+        self.assertContains(
+            employee_response, "Incorrect username/employee ID or password."
+        )
+        self.assertNotContains(
+            employee_response,
+            "Enter the username or employee ID linked to your account",
+        )
+
+        self.hr.set_password("hr-secret-123")
+        self.hr.save(update_fields=["password"])
+        hr_response = self.client.post(
+            reverse("login"),
+            {"username": "hr_role", "password": "wrong-password"},
+        )
+        self.assertContains(hr_response, "Incorrect username or password.")
+        self.assertNotContains(
+            hr_response, "Note that both fields may be case-sensitive."
         )
 
     def test_employee_login_succeeds_but_hr_cannot_use_employee_login(self):

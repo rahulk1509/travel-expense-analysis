@@ -58,12 +58,12 @@
 
     <h3 class="form-section">Travel bills</h3>
     <p class="helptext" style="margin-bottom: 14px;">
-      Upload multiple JPG, PNG, WebP or PDF files. Check OCR suggestions against each bill.
+      Upload multiple bills at the same time: JPG, PNG, WebP or PDF. Check OCR suggestions against each bill.
     </p>
     <div class="field field-full">
       <label for="{{ form.bills.id_for_label }}">Bill documents</label>
-      {{ form.bills }}
-      <span class="helptext">Up to 10 MB per file. You can add or edit bills later from My claims.</span>
+      {% include "expense/_bill_uploader.html" with field=form.bills max_upload_bytes=max_upload_bytes %}
+      <span class="helptext">You can add or edit bills later from My claims.</span>
       {{ form.bills.errors }}
     </div>
 

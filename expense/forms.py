@@ -7,6 +7,7 @@ from django.db import transaction
 import pypdfium2 as pdfium
 
 from .models import (
+    CATEGORY_CHOICES,
     MAX_MONEY,
     Bill,
     Claim,
@@ -27,9 +28,36 @@ class MultipleFileField(forms.FileField):
 
     def clean(self, data, initial=None):
         if not data:
+            if self.required:
+                raise forms.ValidationError(
+                    self.error_messages["required"], code="required"
+                )
             return []
         uploads = data if isinstance(data, (list, tuple)) else [data]
         return [super().clean(upload, initial) for upload in uploads]
+
+
+def validate_bill_file(uploaded):
+    """Run the Bill.file validators and the PDF structure check on one upload."""
+    Bill._meta.get_field("file").run_validators(uploaded)
+    if uploaded.name.lower().endswith(".pdf"):
+        content = uploaded.read()
+        uploaded.seek(0)
+        if not content.startswith(b"%PDF-"):
+            raise forms.ValidationError(
+                "The uploaded file is not a valid PDF."
+            )
+        try:
+            document = pdfium.PdfDocument(content)
+            if len(document) == 0:
+                raise forms.ValidationError(
+                    "The PDF must contain at least one page."
+                )
+        except pdfium.PdfiumError as exc:
+            raise forms.ValidationError(
+                "The uploaded PDF could not be opened."
+            ) from exc
+    return uploaded
 
 
 class EmployeeRegistrationForm(UserCreationForm):
@@ -78,13 +106,17 @@ class EmployeeRegistrationForm(UserCreationForm):
         return user
 
 
+class HRAuthenticationForm(AuthenticationForm):
+    error_messages = {
+        **AuthenticationForm.error_messages,
+        "invalid_login": "Incorrect username or password.",
+    }
+
+
 class EmployeeAuthenticationForm(AuthenticationForm):
     error_messages = {
         **AuthenticationForm.error_messages,
-        "invalid_login": (
-            "Enter the username or employee ID linked to your account and "
-            "its password. New accounts require HR approval before sign-in."
-        ),
+        "invalid_login": "Incorrect username/employee ID or password.",
     }
 
     def clean(self):
@@ -143,17 +175,12 @@ class EmployeeClaimForm(forms.Form):
     def clean_bills(self):
         uploads = self.cleaned_data.get("bills", [])
         for index, upload in enumerate(uploads, start=1):
-            bill_form = EmployeeBillForm(files={"file": upload})
-            bill_form.fields["file"].required = True
-            if not bill_form.is_valid():
-                errors = [
-                    str(error)
-                    for field_errors in bill_form.errors.values()
-                    for error in field_errors
-                ]
+            try:
+                validate_bill_file(upload)
+            except forms.ValidationError as exc:
                 raise forms.ValidationError(
-                    f"Bill {index}: {'; '.join(errors)}"
-                )
+                    f"Bill {index} ({upload.name}): {'; '.join(exc.messages)}"
+                ) from exc
         return uploads
 
     def save(self, employee):
@@ -239,23 +266,8 @@ class BillForm(forms.ModelForm):
 
     def clean_file(self):
         uploaded = self.cleaned_data.get("file")
-        if uploaded and uploaded.name.lower().endswith(".pdf"):
-            content = uploaded.read()
-            uploaded.seek(0)
-            if not content.startswith(b"%PDF-"):
-                raise forms.ValidationError(
-                    "The uploaded file is not a valid PDF."
-                )
-            try:
-                document = pdfium.PdfDocument(content)
-                if len(document) == 0:
-                    raise forms.ValidationError(
-                        "The PDF must contain at least one page."
-                    )
-            except pdfium.PdfiumError as exc:
-                raise forms.ValidationError(
-                    "The uploaded PDF could not be opened."
-                ) from exc
+        if uploaded:
+            validate_bill_file(uploaded)
         return uploaded
 
     def clean_nights(self):
@@ -290,26 +302,123 @@ class BillForm(forms.ModelForm):
         return data
 
 
-class EmployeeBillForm(BillForm):
-    """Bill uploaded by an employee to an existing claim."""
+class EmployeeBillForm(forms.Form):
+    """One or more bills uploaded by an employee to an existing claim.
 
-    class Meta(BillForm.Meta):
-        fields = [
-            "category",
-            "file",
-            "bill_date",
-            "amount",
-            "vendor_name",
-            "gst_number",
-            "nights",
-            "tax_amount",
-            "no_receipt_needed",
-        ]
+    The detail fields are optional and apply to every bill in the upload. Left
+    empty, each bill is filled from its own OCR result instead.
+    """
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.fields["file"].required = False
-        self.fields["category"].required = False
+    category = forms.ChoiceField(
+        choices=[("", "Select category"), *CATEGORY_CHOICES],
+        required=False,
+        label="Category",
+    )
+    file = MultipleFileField(
+        required=False,
+        label="Bill documents",
+        help_text=Bill._meta.get_field("file").help_text,
+        widget=MultipleFileInput(
+            attrs={"accept": ".jpg,.jpeg,.png,.webp,.pdf"}
+        ),
+    )
+    bill_date = forms.DateField(
+        required=False,
+        label="Bill date",
+        widget=forms.DateInput(attrs={"type": "date"}),
+    )
+    amount = forms.DecimalField(
+        required=False,
+        max_digits=10,
+        decimal_places=2,
+        min_value=0,
+        max_value=MAX_MONEY,
+        label="Amount (₹)",
+        widget=forms.NumberInput(attrs={"step": "0.01", "min": 0}),
+    )
+    vendor_name = forms.CharField(
+        required=False, max_length=150, label="Vendor"
+    )
+    gst_number = forms.CharField(
+        required=False, max_length=15, label="GSTIN"
+    )
+    nights = forms.IntegerField(
+        required=False,
+        min_value=1,
+        max_value=365,
+        label="Nights covered by this bill",
+        help_text=Bill._meta.get_field("nights").help_text,
+        widget=forms.NumberInput(attrs={"min": 1, "max": 365}),
+    )
+    tax_amount = forms.DecimalField(
+        required=False,
+        max_digits=10,
+        decimal_places=2,
+        min_value=0,
+        max_value=MAX_MONEY,
+        label=BillForm.Meta.labels["tax_amount"],
+        help_text=BillForm.Meta.help_texts["tax_amount"],
+        widget=forms.NumberInput(attrs={"step": "0.01", "min": 0}),
+    )
+    no_receipt_needed = forms.BooleanField(
+        required=False,
+        label=BillForm.Meta.labels["no_receipt_needed"],
+        help_text=BillForm.Meta.help_texts["no_receipt_needed"],
+    )
+
+    def clean_file(self):
+        uploads = self.cleaned_data.get("file") or []
+        for upload in uploads:
+            try:
+                validate_bill_file(upload)
+            except forms.ValidationError as exc:
+                raise forms.ValidationError(
+                    f"{upload.name}: {'; '.join(exc.messages)}"
+                ) from exc
+        return uploads
+
+    def clean_nights(self):
+        return self.cleaned_data.get("nights") or 1
+
+    def clean_gst_number(self):
+        gstin = (self.cleaned_data.get("gst_number") or "").strip().upper()
+        if not gstin:
+            return ""
+        if not GSTIN_RE.fullmatch(gstin) or not gstin_checksum_valid(gstin):
+            raise forms.ValidationError(
+                "Enter a valid GSTIN with a correct check digit, for example "
+                "27AAACR5055K1Z7."
+            )
+        return gstin
+
+    def clean(self):
+        data = super().clean()
+        amount = data.get("amount")
+        tax = data.get("tax_amount")
+        if amount is not None and tax is not None and tax > amount:
+            self.add_error(
+                "tax_amount", "GST cannot be more than the bill amount."
+            )
+        if data.get("no_receipt_needed") and data.get("category") != "local_transport":
+            self.add_error(
+                "no_receipt_needed",
+                "Only auto fare, tips and porter charges can skip the receipt.",
+            )
+        return data
+
+    def bill_fields(self):
+        """Cleaned values shared by every Bill created from this upload."""
+        data = self.cleaned_data
+        return {
+            "category": data.get("category") or "",
+            "bill_date": data.get("bill_date"),
+            "amount": data.get("amount"),
+            "vendor_name": data.get("vendor_name") or "",
+            "gst_number": data.get("gst_number") or "",
+            "nights": data.get("nights") or 1,
+            "tax_amount": data.get("tax_amount"),
+            "no_receipt_needed": bool(data.get("no_receipt_needed")),
+        }
 
 
 class BillEditForm(BillForm):

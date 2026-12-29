@@ -1,0 +1,206 @@
+<div class="bill-uploader" data-bill-uploader
+     data-max-bytes="{{ max_upload_bytes|default:10485760 }}"
+     data-allowed=".jpg,.jpeg,.png,.webp,.pdf">
+  {{ field }}
+  <div class="bill-dropzone" data-dropzone hidden>
+    <svg class="bill-dropzone-icon" viewBox="0 0 24 24" width="28" height="28" aria-hidden="true">
+      <path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"
+            fill="none" stroke="currentColor" stroke-width="1.8"
+            stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <div class="bill-dropzone-text">
+      <strong>Drag &amp; drop your bills here</strong>
+      <span>or choose several files at once</span>
+    </div>
+    <button type="button" class="btn btn-sm" data-browse>Choose bills</button>
+  </div>
+  <p class="helptext bill-uploader-help" data-help hidden>
+    JPG, PNG, WebP or PDF · up to 10 MB per file
+  </p>
+  <div class="bill-selection" data-selection hidden>
+    <div class="bill-selection-head">
+      <span data-count aria-live="polite"></span>
+      <button type="button" class="bill-clear" data-clear>Clear all</button>
+    </div>
+    <ul class="bill-file-list" data-file-list></ul>
+  </div>
+  <ul class="errorlist bill-upload-errors" data-errors hidden></ul>
+</div>
+<script>
+(() => {
+  const ALLOWED_MESSAGE = "Use a JPG, PNG, WebP photo or PDF.";
+
+  const formatSize = (bytes) => {
+    if (bytes >= 1024 * 1024) {
+      const mb = bytes / (1024 * 1024);
+      return (Number.isInteger(mb) ? mb : mb.toFixed(1)) + " MB";
+    }
+    if (bytes >= 1024) return Math.round(bytes / 1024) + " KB";
+    return bytes + " B";
+  };
+
+  const initUploader = (root) => {
+    if (root.dataset.uploaderReady) return;
+    const input = root.querySelector('input[type="file"]');
+    const dropzone = root.querySelector("[data-dropzone]");
+    if (!input || !dropzone || typeof DataTransfer === "undefined") return;
+    root.dataset.uploaderReady = "1";
+
+    const browse = root.querySelector("[data-browse]");
+    const help = root.querySelector("[data-help]");
+    const selection = root.querySelector("[data-selection]");
+    const list = root.querySelector("[data-file-list]");
+    const count = root.querySelector("[data-count]");
+    const clearButton = root.querySelector("[data-clear]");
+    const errorsBox = root.querySelector("[data-errors]");
+    const maxBytes = parseInt(root.dataset.maxBytes, 10) || 10485760;
+    const allowed = (root.dataset.allowed || "")
+      .split(",")
+      .map((ext) => ext.trim().toLowerCase())
+      .filter(Boolean);
+    const maxMb = Math.round(maxBytes / (1024 * 1024));
+    let selected = [];
+
+    root.classList.add("is-enhanced");
+    dropzone.hidden = false;
+    help.hidden = false;
+
+    const syncInput = () => {
+      const transfer = new DataTransfer();
+      selected.forEach((item) => transfer.items.add(item.file));
+      input.files = transfer.files;
+    };
+
+    const showErrors = (messages) => {
+      errorsBox.textContent = "";
+      if (!messages.length) {
+        errorsBox.hidden = true;
+        return;
+      }
+      messages.forEach((message) => {
+        const item = document.createElement("li");
+        item.textContent = message;
+        errorsBox.appendChild(item);
+      });
+      errorsBox.hidden = false;
+    };
+
+    const clearPreview = (item) => {
+      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    };
+
+    const render = (errors = []) => {
+      list.textContent = "";
+      selected.forEach((item, index) => {
+        const row = document.createElement("li");
+        row.className = "bill-file";
+        if (item.previewUrl) {
+          const thumb = document.createElement("img");
+          thumb.className = "bill-file-thumb";
+          thumb.src = item.previewUrl;
+          thumb.alt = "";
+          row.appendChild(thumb);
+        } else {
+          const badge = document.createElement("span");
+          badge.className = "bill-file-badge";
+          badge.textContent = (item.file.name.split(".").pop() || "FILE").toUpperCase();
+          row.appendChild(badge);
+        }
+        const meta = document.createElement("span");
+        meta.className = "bill-file-meta";
+        const name = document.createElement("span");
+        name.className = "bill-file-name";
+        name.textContent = item.file.name;
+        const size = document.createElement("span");
+        size.className = "bill-file-size";
+        size.textContent = formatSize(item.file.size);
+        meta.append(name, size);
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "bill-file-remove";
+        remove.setAttribute("aria-label", "Remove " + item.file.name);
+        remove.textContent = "\u00d7";
+        remove.addEventListener("click", () => {
+          const [removed] = selected.splice(index, 1);
+          if (removed) clearPreview(removed);
+          syncInput();
+          render();
+        });
+        row.append(meta, remove);
+        list.appendChild(row);
+      });
+      const total = selected.length;
+      selection.hidden = total === 0;
+      browse.textContent = total ? "Add more bills" : "Choose bills";
+      count.textContent = total === 1
+        ? "1 bill ready to upload"
+        : total + " bills ready to upload";
+      showErrors(errors);
+    };
+
+    const addFiles = (fileList) => {
+      const errors = [];
+      Array.from(fileList).forEach((file) => {
+        const lower = file.name.toLowerCase();
+        if (!allowed.some((ext) => lower.endsWith(ext))) {
+          errors.push(file.name + ": " + ALLOWED_MESSAGE);
+          return;
+        }
+        if (file.size > maxBytes) {
+          errors.push(file.name + ": keep each bill under " + maxMb + " MB.");
+          return;
+        }
+        selected.push({
+          file,
+          previewUrl: file.type.startsWith("image/")
+            ? URL.createObjectURL(file)
+            : null,
+        });
+      });
+      syncInput();
+      render(errors);
+    };
+
+    const openPicker = () => input.click();
+    dropzone.addEventListener("click", (event) => {
+      if (event.target.closest("[data-browse]")) return;
+      openPicker();
+    });
+    browse.addEventListener("click", openPicker);
+    input.addEventListener("change", () => {
+      if (input.files && input.files.length) addFiles(input.files);
+    });
+    clearButton.addEventListener("click", () => {
+      selected.forEach(clearPreview);
+      selected = [];
+      syncInput();
+      render();
+    });
+
+    let dragDepth = 0;
+    dropzone.addEventListener("dragenter", (event) => {
+      event.preventDefault();
+      dragDepth += 1;
+      dropzone.classList.add("is-dragging");
+    });
+    dropzone.addEventListener("dragover", (event) => {
+      event.preventDefault();
+    });
+    dropzone.addEventListener("dragleave", () => {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (!dragDepth) dropzone.classList.remove("is-dragging");
+    });
+    dropzone.addEventListener("drop", (event) => {
+      event.preventDefault();
+      dragDepth = 0;
+      dropzone.classList.remove("is-dragging");
+      if (event.dataTransfer && event.dataTransfer.files.length) {
+        addFiles(event.dataTransfer.files);
+      }
+    });
+    window.addEventListener("pagehide", () => selected.forEach(clearPreview));
+  };
+
+  document.querySelectorAll("[data-bill-uploader]").forEach(initUploader);
+})();
+</script>
